@@ -1,0 +1,18 @@
+# .gitattributes — how Git treats line endings and binary files.
+#
+# Why this matters for us: Windows ends lines with CRLF (\r\n), Linux/Mac with LF (\n).
+# 'gradlew' is a Linux shell script. If it gets saved with CRLF, it breaks on
+# Linux/Mac (for example on the assistant's laptop) with "bad interpreter".
+# These rules make Git store each file with the correct ending, whatever OS
+# the person committing uses.
+
+* text=auto
+
+gradlew   text eol=lf
+*.sh      text eol=lf
+Makefile  text eol=lf
+
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+
+*.jar     binary

@@ -1,0 +1,9 @@
+// settings.gradle
+// ---------------------------------------------------------------------------
+// Gradle reads this file FIRST, before build.gradle.
+// Its job: say "what is this project called, and what sub-projects does it have?"
+//
+// We only have one project, so the only line we need is the name.
+// This name is used for output folders, e.g. build/install/nangor-blast/
+// ---------------------------------------------------------------------------
+rootProject.name = 'nangor-blast'

@@ -1,0 +1,93 @@
+// build.gradle
+// ---------------------------------------------------------------------------
+// The "recipe" for building Nangor Blast. Gradle reads this file and figures
+// out what to compile, which libraries to download, and how to run the game.
+//
+// This file uses the Groovy DSL (build.gradle). The other option is the
+// Kotlin DSL (build.gradle.kts). They do the same thing; Groovy has less
+// punctuation, so it's easier to read when you're starting out.
+// ---------------------------------------------------------------------------
+
+
+// 1) PLUGINS ----------------------------------------------------------------
+// A plugin adds ready-made "tasks" (commands) to Gradle.
+// 'application' gives us:
+//   - compileJava  : turns src/main/java/**/*.java into .class files
+//   - jar          : packs those .class files into one .jar
+//   - run          : runs the program (we mostly avoid it, see Makefile)
+//   - installDist  : copies our jar + ALL library jars + start scripts
+//                    into build/install/nangor-blast/
+// It also turns on the 'java' plugin automatically.
+plugins {
+    id 'application'
+}
+
+
+// 2) PROJECT INFO -----------------------------------------------------------
+group   = 'nangorblast'
+version = '1.0.0'
+
+
+// 3) REPOSITORIES -----------------------------------------------------------
+// Where Gradle downloads libraries from. Maven Central is the big public
+// "app store" for Java libraries. Lanterna and SLF4J both live there.
+repositories {
+    mavenCentral()
+}
+
+
+// 4) DEPENDENCIES -----------------------------------------------------------
+// The libraries we use. Format: 'group:artifact:version'.
+// Gradle downloads them once, caches them, and puts them on the classpath,
+// so nobody has to download .jar files by hand.
+//
+//   implementation : needed to COMPILE and to RUN (our code imports it)
+//   runtimeOnly    : only needed when the program RUNS (our code never
+//                    imports it directly)
+//
+// Why is slf4j-simple runtimeOnly?
+//   SLF4J is split into two parts:
+//     slf4j-api    = the interface we code against (Logger, LoggerFactory)
+//     slf4j-simple = an implementation that actually writes the log lines
+//   Our code only ever touches the API (this is the Dependency Inversion
+//   idea from SOLID, applied to a library). We could later swap
+//   slf4j-simple for Logback without changing a single .java file.
+dependencies {
+    implementation 'com.googlecode.lanterna:lanterna:3.1.5'
+    implementation 'org.slf4j:slf4j-api:2.0.20'
+    runtimeOnly    'org.slf4j:slf4j-simple:2.0.20'
+}
+
+
+// 5) JAVA VERSION -----------------------------------------------------------
+// 'release = 21' means: "compile the code so it runs on Java 21 or newer,
+// and refuse Java 22+ language features."
+// So anyone with JDK 21 OR JDK 25 can build this. Teammates don't have to
+// own the exact same JDK, they just need 21 or newer.
+//
+// UTF-8 encoding stops Windows from mangling characters in source files
+// (Windows otherwise defaults to an older encoding, Cp1252).
+tasks.withType(JavaCompile).configureEach {
+    options.release  = 21
+    options.encoding = 'UTF-8'
+}
+
+
+// 6) APPLICATION SETTINGS ---------------------------------------------------
+// Which class has the main() method. Package + class name.
+// If Member 1 moves/renames the entry point, change ONLY this line
+// (and MAIN in the Makefile).
+application {
+    mainClass = 'nangorblast.Main'
+}
+
+
+// 7) 'gradlew run' TWEAK ------------------------------------------------------
+// By default, Gradle does NOT forward your keyboard to the program it runs,
+// so the game would never see key presses. This line forwards stdin.
+// Note: even with this, Lanterna can still misbehave under 'gradlew run'
+// (Gradle prints its own progress text over the game). That's why the
+// Makefile runs the game with plain 'java' instead.
+tasks.named('run') {
+    standardInput = System.in
+}
