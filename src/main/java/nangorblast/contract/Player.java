@@ -1,3 +1,5 @@
+// belom 2 atribut lagi
+
 public class Player {
     private int lives, bombCapacity, blastRange, activeBombs;
     private double speed;
