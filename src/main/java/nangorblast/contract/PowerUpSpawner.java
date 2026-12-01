@@ -1,3 +1,4 @@
+package nangorblast.contract;
 public interface PowerUpSpawner {
     void onBlockDestroyed(Position where);
 }
