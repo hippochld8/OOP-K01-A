@@ -1,0 +1,25 @@
+# .gitignore — files Git should NOT track.
+# Rule of thumb: commit what you WRITE, ignore what a tool GENERATES.
+
+# Gradle's output and cache folders (regenerated on every build)
+build/
+.gradle/
+
+# Compiled classes and log files
+*.class
+*.log
+
+# IDE settings (everyone's IDE is different)
+.idea/
+*.iml
+.vscode/
+bin/
+out/
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# KEEP the wrapper jar: it's a small generated file, but the wrapper
+# can't start without it. The "!" means "don't ignore this one".
+!gradle/wrapper/gradle-wrapper.jar
