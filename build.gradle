@@ -56,8 +56,17 @@ dependencies {
     implementation 'com.googlecode.lanterna:lanterna:3.1.5'
     implementation 'org.slf4j:slf4j-api:2.0.20'
     runtimeOnly    'org.slf4j:slf4j-simple:2.0.20'
+      implementation 'com.googlecode.lanterna:lanterna:3.1.5'
+    implementation 'org.slf4j:slf4j-api:2.0.20'
+    runtimeOnly    'org.slf4j:slf4j-simple:2.0.20'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly    'org.junit.platform:junit-platform-launcher'
 }
 
+test {
+    useJUnitPlatform()
+}
 
 // 5) JAVA VERSION -----------------------------------------------------------
 // 'release = 21' means: "compile the code so it runs on Java 21 or newer,
