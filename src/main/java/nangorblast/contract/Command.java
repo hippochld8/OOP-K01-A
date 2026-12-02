@@ -1,3 +1,5 @@
+package nangorblast.contract;
+
 public interface Command {
     void execute(Game game);
 }
