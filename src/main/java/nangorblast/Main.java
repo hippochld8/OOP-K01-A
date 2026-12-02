@@ -8,17 +8,18 @@ import nangorblast.contract.EnemyDefeated;
 import nangorblast.contract.EventBus;
 import nangorblast.contract.Game;
 import nangorblast.contract.GameState;
+import nangorblast.contract.GameView;
 import nangorblast.core.GameEngine;
 import nangorblast.core.SimpleEventBus;
 import nangorblast.view.CliView;
+import nangorblast.view.SwingView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Entry point utama Nangor Blast (Member 1: game-loop, cli-input, dan CliView).
- * 
+ * Entry point utama Nangor Blast (mendukung mode CLI default dan mode GUI via --gui).
  */
 public class Main {
     private static final Logger logger = LoggerFactory.getLogger(Main.class);
@@ -26,23 +27,33 @@ public class Main {
 
     public static void main(String[] args) {
         Thread.currentThread().setName("game-loop");
-        logger.info("Nangor Blast starting");
+        boolean useGui = false;
+        for (String arg : args) {
+            if ("--gui".equalsIgnoreCase(arg)) {
+                useGui = true;
+                break;
+            }
+        }
+        logger.info("Nangor Blast starting (mode={})", useGui ? "GUI" : "CLI");
 
         EventBus eventBus = new SimpleEventBus();
         GameEngine engine = new GameEngine(eventBus);
-        CliView cliView = new CliView();
         AtomicBoolean running = new AtomicBoolean(true);
+
+        GameView view = useGui ? new SwingView(engine, running) : new CliView();
 
         // Listener sementara, nunggu implement faisal
         eventBus.subscribe(EnemyDefeated.class, e -> engine.addScore(e.scoreValue()));
         eventBus.subscribe(BossDefeated.class, e -> engine.addScore(e.scoreValue()));
 
         try {
-            cliView.init();
+            view.init();
 
-            Thread inputThread = new Thread(() -> runInputLoop(cliView, engine, running), "cli-input");
-            inputThread.setDaemon(true);
-            inputThread.start();
+            if (view instanceof CliView cliView) {
+                Thread inputThread = new Thread(() -> runInputLoop(cliView, engine, running), "cli-input");
+                inputThread.setDaemon(true);
+                inputThread.start();
+            }
 
             logger.info("Memulai main game loop Nangor Blast.");
             long lastTimeNanos = System.nanoTime();
@@ -53,7 +64,7 @@ public class Main {
                 lastTimeNanos = nowNanos;
 
                 engine.update(deltaTime);
-                cliView.render(engine.createSnapshot());
+                view.render(engine.createSnapshot());
 
                 Thread.sleep(TICK_MILLIS);
             }
@@ -62,7 +73,7 @@ public class Main {
             logger.warn("Thread game-loop terinterupsi.", e);
         } finally {
             running.set(false);
-            cliView.close();
+            view.close();
             logger.info("Nangor Blast stopped");
         }
     }

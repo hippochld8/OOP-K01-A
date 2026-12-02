@@ -11,11 +11,11 @@ import nangorblast.contract.GameSnapshot;
 import nangorblast.contract.GameState;
 import nangorblast.contract.Position;
 import nangorblast.contract.Win;
+import nangorblast.map.GreenGardenMap;
+import nangorblast.map.MapLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -35,30 +35,16 @@ public class GameEngine implements Game {
     private static final int INITIAL_BOMB_CAPACITY = 1;
     private static final int INITIAL_BLAST_RANGE = 1;
     private static final double INITIAL_TIMER_SECONDS = 300.0;
-    private static final String DEFAULT_MAP_PATH = "config/green_garden.txt";
+    private static final Path DEFAULT_MAP_PATH = MapLoader.DEFAULT_GREEN_GARDEN_PATH;
 
-    // Layout bawaan Map Type A: Green Garden (F07.3.1) jika file config belum tersedia
-    private static final String[] DEFAULT_GREEN_GARDEN = {
-        "##############",
-        "#P..D...D...X#",
-        "#.#.####.#D..#",
-        "#.#...#..E##.#",
-        "#D..R...R....#",
-        "###.###.###E.#",
-        "#.E.D...#....#",
-        "#.####.#..B..#",
-        "#E....D.....E#",
-        "##############"
-    };
-
+    private final MapLoader mapLoader;
     private final MapValidator mapValidator;
     private final EventBus eventBus;
     private final Queue<Command> commandQueue = new ConcurrentLinkedQueue<>();
     private final ReentrantLock stateLock = new ReentrantLock();
 
-    // Atribut utama sesuai F00.1
     private final GameMap currentMap;
-    private char[][] baseGrid;
+    private GreenGardenMap greenGardenMap;
     private ValidatedMapData validatedMap;
 
     private Position playerPos;
@@ -84,6 +70,7 @@ public class GameEngine implements Game {
     private List<String> statusMessages = List.of();
 
     public GameEngine(EventBus eventBus) {
+        this.mapLoader = new MapLoader();
         this.mapValidator = new MapValidator();
         this.eventBus = eventBus;
         this.currentMap = new InternalGameMap();
@@ -116,7 +103,7 @@ public class GameEngine implements Game {
     public void startGame() {
         stateLock.lock();
         try {
-            char[][] rawGrid = loadRawMapGrid(Path.of(DEFAULT_MAP_PATH));
+            char[][] rawGrid = mapLoader.loadOrFallback(DEFAULT_MAP_PATH);
             this.validatedMap = mapValidator.validate(rawGrid);
             initializeEntitiesFromValidatedMap();
             this.gameState = GameState.PLAYING;
@@ -165,15 +152,10 @@ public class GameEngine implements Game {
     }
 
     private void initializeEntitiesFromValidatedMap() {
-        this.baseGrid = copyGrid(validatedMap.grid());
-        // Bersihkan simbol entitas dinamis dari grid statis karena posisinya dilacak terpisah
-        for (int y = 0; y < MAP_HEIGHT; y++) {
-            for (int x = 0; x < MAP_WIDTH; x++) {
-                char c = baseGrid[y][x];
-                if (c == 'P' || c == 'E' || c == 'B') {
-                    baseGrid[y][x] = '.';
-                }
-            }
+        if (this.greenGardenMap == null) {
+            this.greenGardenMap = new GreenGardenMap(validatedMap);
+        } else {
+            this.greenGardenMap.reset(validatedMap, null);
         }
 
         this.playerPos = validatedMap.playerSpawn();
@@ -193,7 +175,7 @@ public class GameEngine implements Game {
         this.selectedBombType = types.length > 0 ? types[0] : null;
         this.remoteUnlocked = false;
 
-        this.bossHealth = 8; // Aturan Umum Boss (F05.3.1): 8 health
+        this.bossHealth = 8; 
         this.bossVulnerable = false;
         this.score = 0;
         this.timer = INITIAL_TIMER_SECONDS;
@@ -219,7 +201,7 @@ public class GameEngine implements Game {
                 return;
             }
 
-            // 1. Kurangi timer permainan (F09.3)
+            // 1. Kurangi timer permainan 
             timer -= deltaTime;
             if (timer <= 0) {
                 timer = 0;
@@ -227,11 +209,10 @@ public class GameEngine implements Game {
                 return;
             }
 
-            // 2. Update fuse bomb & durasi ledakan (F02 & F03)
-            // TODO INTEGRASI: ganti blok ini dengan update BombManager & Enemy/Boss loop
+            // 2. Update fuse bomb & durasi ledakan 
             updateBombsAndExplosions(deltaTime);
 
-            // 3. Cek kondisi akhir permainan (F09.4)
+            // 3. Cek kondisi akhir permainan 
             checkWinCondition();
         } finally {
             stateLock.unlock();
@@ -393,12 +374,11 @@ public class GameEngine implements Game {
     public GameSnapshot createSnapshot() {
         stateLock.lock();
         try {
-            char[][] renderGrid = new char[MAP_HEIGHT][MAP_WIDTH];
-            if (baseGrid != null) {
-                for (int y = 0; y < MAP_HEIGHT; y++) {
-                    System.arraycopy(baseGrid[y], 0, renderGrid[y], 0, MAP_WIDTH);
-                }
+            char[][] renderGrid;
+            if (greenGardenMap != null) {
+                renderGrid = greenGardenMap.toCharGrid();
             } else {
+                renderGrid = new char[MAP_HEIGHT][MAP_WIDTH];
                 for (int y = 0; y < MAP_HEIGHT; y++) {
                     for (int x = 0; x < MAP_WIDTH; x++) {
                         renderGrid[y][x] = '.';
@@ -416,7 +396,12 @@ public class GameEngine implements Game {
                 renderGrid[bossPos.y()][bossPos.x()] = 'B';
             }
             for (ActiveBomb bomb : bombs) {
-                renderGrid[bomb.pos.y()][bomb.pos.x()] = 'o';
+                char bombChar = switch (bomb.type != null ? bomb.type : BombType.NORMAL) {
+                    case PUMPED -> 'O';
+                    case REMOTE -> '@';
+                    case NORMAL -> 'o';
+                };
+                renderGrid[bomb.pos.y()][bomb.pos.x()] = bombChar;
             }
             for (ActiveExplosion exp : explosions) {
                 for (Position p : exp.tiles) {
@@ -486,18 +471,10 @@ public class GameEngine implements Game {
                 if (curr.x() < 0 || curr.x() >= MAP_WIDTH || curr.y() < 0 || curr.y() >= MAP_HEIGHT) {
                     break;
                 }
-                char tile = baseGrid[curr.y()][curr.x()];
-                if (tile == '#') {
-                    break;
-                }
-                if (tile == 'D') {
-                    baseGrid[curr.y()][curr.x()] = '.';
-                    break;
-                }
-                if (tile == 'R') {
-                    if (isPumped) {
-                        baseGrid[curr.y()][curr.x()] = '.';
-                    }
+                Block block = greenGardenMap != null ? greenGardenMap.getBlockAt(curr) : null;
+                if (block != null) {
+                    BombType effectiveType = bomb.type != null ? bomb.type : BombType.NORMAL;
+                    greenGardenMap.tryDestroyBlockAt(curr, effectiveType);
                     break;
                 }
                 affected.add(curr);
@@ -548,53 +525,13 @@ public class GameEngine implements Game {
         logger.info("Permainan berakhir (LOSE): {}", reason);
     }
 
-    private char[][] loadRawMapGrid(Path path) throws InvalidMapException {
-        try {
-            if (Files.exists(path)) {
-                List<String> lines = Files.readAllLines(path).stream()
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .toList();
-                char[][] loaded = new char[lines.size()][];
-                for (int i = 0; i < lines.size(); i++) {
-                    loaded[i] = lines.get(i).toCharArray();
-                }
-                logger.info("Memuat konfigurasi map dari {}", path);
-                return loaded;
-            }
-        } catch (IOException e) {
-            throw new InvalidMapException("Gagal membaca file konfigurasi map: " + path, e);
-        }
-
-        logger.info("File {} tidak ditemukan, menggunakan layout default Green Garden.", path);
-        char[][] fallback = new char[DEFAULT_GREEN_GARDEN.length][];
-        for (int i = 0; i < DEFAULT_GREEN_GARDEN.length; i++) {
-            fallback[i] = DEFAULT_GREEN_GARDEN[i].toCharArray();
-        }
-        return fallback;
-    }
-
-    private char[][] copyGrid(char[][] source) {
-        char[][] copy = new char[MAP_HEIGHT][MAP_WIDTH];
-        for (int y = 0; y < MAP_HEIGHT; y++) {
-            System.arraycopy(source[y], 0, copy[y], 0, MAP_WIDTH);
-        }
-        return copy;
-    }
-
     private class InternalGameMap implements GameMap {
         @Override
         public boolean isWalkable(Position position) {
-            if (position == null || baseGrid == null) {
+            if (position == null || greenGardenMap == null) {
                 return false;
             }
-            int x = position.x();
-            int y = position.y();
-            if (x < 0 || x >= MAP_WIDTH || y < 0 || y >= MAP_HEIGHT) {
-                return false;
-            }
-            char tile = baseGrid[y][x];
-            if (tile == '#' || tile == 'D' || tile == 'R') {
+            if (!greenGardenMap.isWalkable(position)) {
                 return false;
             }
             for (ActiveBomb b : bombs) {
@@ -607,8 +544,10 @@ public class GameEngine implements Game {
 
         @Override
         public Block getBlockAt(Position position) {
-            // TODO INTEGRASI: delegasikan ke implementasi Map milik Irghi
-            return null;
+            if (position == null || greenGardenMap == null) {
+                return null;
+            }
+            return greenGardenMap.getBlockAt(position);
         }
     }
 
