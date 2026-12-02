@@ -37,7 +37,6 @@ public class GameEngine implements Game {
     private static final double INITIAL_TIMER_SECONDS = 300.0;
     private static final String DEFAULT_MAP_PATH = "config/green_garden.txt";
 
-    // Layout bawaan Map Type A: Green Garden (F07.3.1) jika file config belum tersedia
     private static final String[] DEFAULT_GREEN_GARDEN = {
         "##############",
         "#P..D...D...X#",
@@ -56,7 +55,7 @@ public class GameEngine implements Game {
     private final Queue<Command> commandQueue = new ConcurrentLinkedQueue<>();
     private final ReentrantLock stateLock = new ReentrantLock();
 
-    // Atribut utama sesuai F00.1
+    
     private final GameMap currentMap;
     private char[][] baseGrid;
     private ValidatedMapData validatedMap;
@@ -193,7 +192,7 @@ public class GameEngine implements Game {
         this.selectedBombType = types.length > 0 ? types[0] : null;
         this.remoteUnlocked = false;
 
-        this.bossHealth = 8; // Aturan Umum Boss (F05.3.1): 8 health
+        this.bossHealth = 8; 
         this.bossVulnerable = false;
         this.score = 0;
         this.timer = INITIAL_TIMER_SECONDS;
@@ -219,7 +218,7 @@ public class GameEngine implements Game {
                 return;
             }
 
-            // 1. Kurangi timer permainan (F09.3)
+            // 1. Kurangi timer permainan 
             timer -= deltaTime;
             if (timer <= 0) {
                 timer = 0;
@@ -227,11 +226,10 @@ public class GameEngine implements Game {
                 return;
             }
 
-            // 2. Update fuse bomb & durasi ledakan (F02 & F03)
-            // TODO INTEGRASI: ganti blok ini dengan update BombManager & Enemy/Boss loop
+            // 2. Update fuse bomb & durasi ledakan 
             updateBombsAndExplosions(deltaTime);
 
-            // 3. Cek kondisi akhir permainan (F09.4)
+            // 3. Cek kondisi akhir permainan 
             checkWinCondition();
         } finally {
             stateLock.unlock();
@@ -607,7 +605,7 @@ public class GameEngine implements Game {
 
         @Override
         public Block getBlockAt(Position position) {
-            // TODO INTEGRASI: delegasikan ke implementasi Map milik Irghi
+            // janlup delegasi ke implementasi Map Irghi
             return null;
         }
     }

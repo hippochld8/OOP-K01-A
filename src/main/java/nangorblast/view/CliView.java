@@ -62,7 +62,7 @@ public class CliView implements GameView {
 
     /**
      * Membaca input keyboard secara non-blocking.
-     * Hanya dipanggil oleh thread input milik Member 1.
+     * 
      */
     public KeyStroke pollInput() {
         if (screen == null) {
@@ -147,7 +147,7 @@ public class CliView implements GameView {
     }
 
     private void renderPlaying(TextGraphics tg, GameSnapshot snapshot) {
-        // Header & HUD (F09.3 & F02.3)
+        // Header & HUD 
         tg.setForegroundColor(TextColor.ANSI.GREEN_BRIGHT);
         tg.putString(2, 1, "NANGOR BLAST - GREEN GARDEN");
 
