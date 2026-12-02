@@ -18,11 +18,14 @@ import javax.swing.Timer;
 import javax.swing.WindowConstants;
 import java.awt.AlphaComposite;
 import java.awt.Color;
+import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
+import java.awt.GradientPaint;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
+import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.event.KeyAdapter;
@@ -39,10 +42,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * B01 GUI: Implementasi GameView berbasis Java Swing dengan tema Pixel Art penuh
- * (pixel font, pixel-bevel UI, dan animasi multi-frame untuk seluruh entitas bergerak).
- * Thread game-loop hanya mengirim GameSnapshot immutable melalui AtomicReference;
- * seluruh rendering berlangsung aman di Swing EDT.
+ * B01 GUI: Implementasi GameView berbasis Java Swing dengan tema Pixel Art + Glassmorphism,
+ * latar belakang animasi Green Garden, loading screen, transisi antar-halaman,
+ * serta elemen HUD & menu yang interaktif.
  */
 public class SwingView implements GameView {
     private static final Logger logger = LoggerFactory.getLogger(SwingView.class);
@@ -53,46 +55,72 @@ public class SwingView implements GameView {
     private static final int GRID_ROWS = 10;
     private static final int ARENA_W = GRID_COLS * TILE_SIZE; // 672
     private static final int ARENA_H = GRID_ROWS * TILE_SIZE; // 480
-    private static final int SIDEBAR_W = 296;
+    private static final int SIDEBAR_W = 304;
     private static final int PAD = 24;
     private static final int GAP = 20;
     private static final int STATUS_H = 44;
-    private static final int WINDOW_W = PAD + ARENA_W + GAP + SIDEBAR_W + PAD; // 1036
+    private static final int WINDOW_W = PAD + ARENA_W + GAP + SIDEBAR_W + PAD; // 1044
     private static final int WINDOW_H = PAD + ARENA_H + 16 + STATUS_H + PAD;   // 588
 
-    // Green Garden slate-moss neutral ramp + single moss accent (unslop palette)
-    private static final Color BG_CANVAS = new Color(0x13, 0x17, 0x15);
-    private static final Color BG_PANEL = new Color(0x1B, 0x21, 0x1D);
-    private static final Color BG_CARD = new Color(0x23, 0x2A, 0x25);
-    private static final Color BG_CARD_HOVER = new Color(0x2C, 0x35, 0x2F);
-    private static final Color BG_KEYCAP = new Color(0x2B, 0x33, 0x2E);
+    // Green Garden Glassmorphism + Pixel Palette
+    private static final Color BG_CANVAS = new Color(0x10, 0x16, 0x13);
+    private static final Color GLASS_PANEL_TINT = new Color(0x16, 0x20, 0x1B, 178);
+    private static final Color GLASS_CARD_TINT = new Color(0x1E, 0x2A, 0x24, 172);
+    private static final Color GLASS_CARD_HOVER = new Color(0x2A, 0x3A, 0x31, 198);
+    private static final Color GLASS_SHEEN_TOP = new Color(255, 255, 255, 34);
+    private static final Color GLASS_SHEEN_BOT = new Color(255, 255, 255, 4);
+    private static final Color GLASS_RIM_HI = new Color(0xBE, 0xDF, 0xB4, 110);
+    private static final Color GLASS_RIM_LO = new Color(255, 255, 255, 28);
 
-    private static final Color PIXEL_OUTLINE = new Color(0x0B, 0x0E, 0x0C);
-    private static final Color PIXEL_HILITE = new Color(0x3B, 0x47, 0x3F);
-    private static final Color PIXEL_SHADOW = new Color(0x10, 0x14, 0x12);
-    private static final Color PIXEL_BORDER_ACCENT = new Color(0x5E, 0x7A, 0x45);
+    private static final Color BG_KEYCAP = new Color(0x26, 0x33, 0x2C, 220);
+    private static final Color PIXEL_OUTLINE = new Color(0x09, 0x0D, 0x0B, 220);
+    private static final Color PIXEL_HILITE = new Color(0x4A, 0x60, 0x52, 160);
+    private static final Color PIXEL_SHADOW = new Color(0x0C, 0x11, 0x0E, 180);
 
-    private static final Color TEXT_PRIMARY = new Color(0xEC, 0xEF, 0xE9);
-    private static final Color TEXT_SECONDARY = new Color(0xA4, 0xAE, 0xA7);
-    private static final Color TEXT_MUTED = new Color(0x6E, 0x7A, 0x72);
+    private static final Color TEXT_PRIMARY = new Color(0xF0, 0xF5, 0xEE);
+    private static final Color TEXT_SECONDARY = new Color(0xB3, 0xC2, 0xB7);
+    private static final Color TEXT_MUTED = new Color(0x7B, 0x8D, 0x81);
 
     private static final Color ACCENT = new Color(0x95, 0xBD, 0x62);
-    private static final Color ACCENT_HILITE = new Color(0xBA, 0xDC, 0x8B);
-    private static final Color ACCENT_SHADOW = new Color(0x61, 0x82, 0x3A);
-    private static final Color ACCENT_HOVER = new Color(0xA6, 0xCC, 0x74);
-    private static final Color ACCENT_INK = new Color(0x13, 0x17, 0x15);
+    private static final Color ACCENT_HILITE = new Color(0xC2, 0xE3, 0x94);
+    private static final Color ACCENT_SHADOW = new Color(0x5E, 0x7E, 0x38);
+    private static final Color ACCENT_HOVER = new Color(0xA8, 0xCE, 0x76);
+    private static final Color ACCENT_INK = new Color(0x11, 0x17, 0x13);
 
-    private static final Color SEMANTIC_DANGER = new Color(0xD6, 0x5A, 0x52);
-    private static final Color SEMANTIC_DANGER_HI = new Color(0xED, 0x86, 0x7E);
-    private static final Color SEMANTIC_WARN = new Color(0xE0, 0xB4, 0x4C);
-    private static final Color SEMANTIC_VULN = new Color(0x6C, 0xC8, 0xBC);
-    private static final Color SEMANTIC_VULN_HI = new Color(0x9E, 0xE5, 0xDC);
+    // Green Garden emerald highlight for active slanted menu item
+    private static final Color MENU_GREEN = new Color(0x6E, 0xC4, 0x62);
+    private static final Color MENU_GREEN_HI = new Color(0xA8, 0xE8, 0x9B);
+    private static final Color MENU_GREEN_SH = new Color(0x3E, 0x82, 0x39);
+    private static final Color MENU_GREEN_RIM = new Color(0x74, 0xC6, 0x67, 118);
+    private static final Color MENU_GLASS = new Color(0x12, 0x18, 0x15, 188);
+    private static final Color MENU_GLASS_HOVER = new Color(0x1E, 0x2B, 0x22, 210);
+
+    private static final Color SEMANTIC_DANGER = new Color(0xD9, 0x5A, 0x52);
+    private static final Color SEMANTIC_DANGER_HI = new Color(0xF2, 0x8A, 0x82);
+    private static final Color SEMANTIC_WARN = new Color(0xE8, 0xBC, 0x52);
+    private static final Color SEMANTIC_VULN = new Color(0x6C, 0xCC, 0xBF);
+    private static final Color SEMANTIC_VULN_HI = new Color(0xA2, 0xEB, 0xE1);
+
+    private enum VisualPage {
+        BOOT_LOADING,
+        TITLE_INTRO,
+        MISSION_LOADING,
+        MENU,
+        HOW_TO_PLAY,
+        CREDITS,
+        PLAYING,
+        PAUSED,
+        WIN,
+        LOSE
+    }
 
     private final GameEngine engine;
     private final AtomicBoolean running;
     private final SpriteAtlas atlas;
+    private final AnimatedBackdrop backdrop;
     private final AtomicReference<GameSnapshot> latestSnapshot = new AtomicReference<>();
     private final AtomicBoolean showingHowToPlay = new AtomicBoolean(false);
+    private final AtomicBoolean showingCredits = new AtomicBoolean(false);
 
     // Pixel Fonts
     private final Font fontDisplay;
@@ -104,21 +132,40 @@ public class SwingView implements GameView {
     private final Font fontStatLg;
     private final Font fontKeycap;
 
-    // State animasi lokal (hanya visual di SwingView, tidak mengubah kontrak GameSnapshot)
+    // State animasi entitas
     private volatile Direction playerFacing = Direction.DOWN;
     private volatile Position lastPlayerPos = null;
     private volatile long walkUntilMillis = 0L;
     private volatile int walkStepToggle = 0;
     private volatile int animTick = 0;
 
+    // State loading & transisi antar-halaman (hanya di EDT)
+    private VisualPage currentPage = VisualPage.BOOT_LOADING;
+    private float pageEnterProgress = 0f;     // 0..1 animasi masuk halaman
+    private float curtainProgress = 1f;       // 0..1 animasi tirai pixel saat pindah mode
+    private double bootLoadingElapsed = 0.0;
+    private static final double BOOT_LOADING_DURATION = 0.85;
+    private double titleIntroElapsed = 0.0;
+    private double missionLoadingElapsed = 0.0;
+    private static final double MISSION_LOADING_DURATION = 0.55;
+    private Runnable pendingAfterMissionLoad = null;
+
+    // Interaktif: tab How to Play (0=Kontrol, 1=Aturan & Blok, 2=Bom & Item) & seleksi menu utama
+    private int howToPlayTab = 0;
+    private float tabAnimProgress = 1f;
+    private int menuSelectedIndex = 0;
+    private static final int MENU_ITEM_COUNT = 5;
+
     private JFrame frame;
     private CanvasPanel canvas;
     private Timer animTimer;
+    private long lastTimerNanos;
 
     public SwingView(GameEngine engine, AtomicBoolean running) {
         this.engine = engine;
         this.running = running;
         this.atlas = new SpriteAtlas();
+        this.backdrop = new AnimatedBackdrop(atlas);
 
         this.fontDisplay = atlas.pixelDisplayFont(20f);
         this.fontTitle = atlas.pixelBoldFont(15f);
@@ -134,7 +181,7 @@ public class SwingView implements GameView {
     public void init() {
         try {
             SwingUtilities.invokeAndWait(this::createWindowOnEdt);
-            logger.info("SwingView (Pixel UI) berhasil diinisialisasi.");
+            logger.info("SwingView (Pixel Glassmorphism UI) berhasil diinisialisasi.");
         } catch (Exception e) {
             logger.error("Gagal menginisialisasi jendela SwingView", e);
             throw new IllegalStateException("Tidak dapat memulai tampilan GUI Swing", e);
@@ -166,13 +213,9 @@ public class SwingView implements GameView {
             }
         });
 
-        // Timer ringan di EDT agar animasi idle/diorama tetap mulus di semua layar
-        animTimer = new Timer(50, e -> {
-            animTick++;
-            if (canvas != null) {
-                canvas.repaint();
-            }
-        });
+        lastTimerNanos = System.nanoTime();
+        // ~30 FPS EDT animation loop untuk background, transisi, dan loading mulus
+        animTimer = new Timer(33, e -> onAnimationFrame());
         animTimer.start();
 
         frame.setContentPane(canvas);
@@ -182,6 +225,96 @@ public class SwingView implements GameView {
         canvas.requestFocusInWindow();
     }
 
+    private void onAnimationFrame() {
+        long now = System.nanoTime();
+        double dt = Math.min(0.1, (now - lastTimerNanos) / 1_000_000_000.0);
+        lastTimerNanos = now;
+
+        animTick++;
+        backdrop.update(dt);
+
+        if (pageEnterProgress < 1f) {
+            pageEnterProgress = Math.min(1f, pageEnterProgress + (float) (dt / 0.28));
+        }
+        if (curtainProgress < 1f) {
+            curtainProgress = Math.min(1f, curtainProgress + (float) (dt / 0.34));
+        }
+        if (tabAnimProgress < 1f) {
+            tabAnimProgress = Math.min(1f, tabAnimProgress + (float) (dt / 0.20));
+        }
+
+        // Handle boot loading -> minimalist title intro ("CLICK TO PLAY")
+        if (currentPage == VisualPage.BOOT_LOADING) {
+            bootLoadingElapsed += dt;
+            if (bootLoadingElapsed >= BOOT_LOADING_DURATION) {
+                titleIntroElapsed = 0.0;
+                transitionTo(VisualPage.TITLE_INTRO, false);
+            }
+        } else if (currentPage == VisualPage.TITLE_INTRO) {
+            titleIntroElapsed += dt;
+        } else if (currentPage == VisualPage.MISSION_LOADING) {
+            missionLoadingElapsed += dt;
+            if (missionLoadingElapsed >= MISSION_LOADING_DURATION) {
+                Runnable action = pendingAfterMissionLoad;
+                pendingAfterMissionLoad = null;
+                if (action != null) {
+                    action.run();
+                }
+                transitionTo(VisualPage.PLAYING, true);
+            }
+        } else {
+            syncPageWithSnapshot();
+        }
+
+        if (canvas != null) {
+            canvas.repaint();
+        }
+    }
+
+    private void syncPageWithSnapshot() {
+        GameSnapshot snap = latestSnapshot.get();
+        if (snap == null) {
+            return;
+        }
+        VisualPage desired = switch (snap.state()) {
+            case MENU -> {
+                if (showingHowToPlay.get()) {
+                    yield VisualPage.HOW_TO_PLAY;
+                }
+                if (showingCredits.get()) {
+                    yield VisualPage.CREDITS;
+                }
+                yield VisualPage.MENU;
+            }
+            case PLAYING -> VisualPage.PLAYING;
+            case PAUSED -> VisualPage.PAUSED;
+            case WIN -> VisualPage.WIN;
+            case LOSE -> VisualPage.LOSE;
+        };
+        if (desired != currentPage) {
+            boolean majorSwitch = (desired == VisualPage.PLAYING && currentPage == VisualPage.MENU)
+                || (desired == VisualPage.MENU && currentPage != VisualPage.HOW_TO_PLAY);
+            transitionTo(desired, majorSwitch);
+        }
+    }
+
+    private void transitionTo(VisualPage next, boolean withCurtain) {
+        currentPage = next;
+        pageEnterProgress = 0f;
+        if (withCurtain) {
+            curtainProgress = 0f;
+        }
+    }
+
+    private void triggerStartWithLoading(Runnable engineAction) {
+        if (currentPage == VisualPage.MISSION_LOADING) {
+            return;
+        }
+        missionLoadingElapsed = 0.0;
+        pendingAfterMissionLoad = engineAction;
+        transitionTo(VisualPage.MISSION_LOADING, true);
+    }
+
     @Override
     public void render(GameSnapshot snapshot) {
         if (snapshot == null) {
@@ -189,9 +322,6 @@ public class SwingView implements GameView {
         }
         updatePlayerAnimationState(snapshot);
         latestSnapshot.set(snapshot);
-        if (canvas != null) {
-            SwingUtilities.invokeLater(canvas::repaint);
-        }
     }
 
     private void updatePlayerAnimationState(GameSnapshot snapshot) {
@@ -249,6 +379,24 @@ public class SwingView implements GameView {
     }
 
     private void handleKeyPress(int keyCode) {
+        if (currentPage == VisualPage.BOOT_LOADING || currentPage == VisualPage.MISSION_LOADING) {
+            return;
+        }
+        if (currentPage == VisualPage.TITLE_INTRO) {
+            if (keyCode == KeyEvent.VK_ESCAPE) {
+                running.set(false);
+            } else {
+                enterMenuFromIntro();
+            }
+            return;
+        }
+        if (currentPage == VisualPage.CREDITS) {
+            if (keyCode == KeyEvent.VK_ESCAPE || keyCode == KeyEvent.VK_B || keyCode == KeyEvent.VK_ENTER) {
+                showingCredits.set(false);
+                transitionTo(VisualPage.MENU, false);
+            }
+            return;
+        }
         GameState state = engine.getState();
         switch (state) {
             case MENU -> handleMenuKey(keyCode);
@@ -258,28 +406,66 @@ public class SwingView implements GameView {
         }
     }
 
+    private void enterMenuFromIntro() {
+        showingHowToPlay.set(false);
+        showingCredits.set(false);
+        transitionTo(VisualPage.MENU, true);
+    }
+
     private void handleMenuKey(int keyCode) {
         if (showingHowToPlay.get()) {
             if (keyCode == KeyEvent.VK_ESCAPE || keyCode == KeyEvent.VK_B) {
                 showingHowToPlay.set(false);
-                if (canvas != null) {
-                    canvas.repaint();
-                }
+                transitionTo(VisualPage.MENU, false);
+            } else if (keyCode == KeyEvent.VK_LEFT || keyCode == KeyEvent.VK_A) {
+                howToPlayTab = (howToPlayTab + 2) % 3;
+                tabAnimProgress = 0f;
+            } else if (keyCode == KeyEvent.VK_RIGHT || keyCode == KeyEvent.VK_D) {
+                howToPlayTab = (howToPlayTab + 1) % 3;
+                tabAnimProgress = 0f;
             }
             return;
         }
         switch (keyCode) {
-            case KeyEvent.VK_1, KeyEvent.VK_ENTER -> engine.startGame();
-            case KeyEvent.VK_2 -> {
-                showingHowToPlay.set(true);
-                engine.setStatusMessage("");
-                if (canvas != null) {
-                    canvas.repaint();
-                }
+            case KeyEvent.VK_UP, KeyEvent.VK_W ->
+                menuSelectedIndex = (menuSelectedIndex + MENU_ITEM_COUNT - 1) % MENU_ITEM_COUNT;
+            case KeyEvent.VK_DOWN, KeyEvent.VK_S ->
+                menuSelectedIndex = (menuSelectedIndex + 1) % MENU_ITEM_COUNT;
+            case KeyEvent.VK_ENTER, KeyEvent.VK_SPACE -> activateMenuItem(menuSelectedIndex);
+            case KeyEvent.VK_1 -> {
+                menuSelectedIndex = 0;
+                activateMenuItem(0);
             }
-            case KeyEvent.VK_3, KeyEvent.VK_ESCAPE -> running.set(false);
-            default -> engine.setStatusMessage("Tekan 1 mulai, 2 panduan, atau 3 keluar");
+            case KeyEvent.VK_2 -> {
+                menuSelectedIndex = 1;
+                activateMenuItem(1);
+            }
+            case KeyEvent.VK_3 -> {
+                menuSelectedIndex = 4;
+                activateMenuItem(4);
+            }
+            case KeyEvent.VK_ESCAPE -> running.set(false);
+            default -> engine.setStatusMessage("Gunakan W/S atau Panah untuk pilih, Enter untuk konfirmasi");
         }
+    }
+
+    private void activateMenuItem(int index) {
+        switch (index) {
+            case 0 -> triggerStartWithLoading(engine::startGame);
+            case 1 -> openHowToPlayTab(0);
+            case 2 -> openHowToPlayTab(1);
+            case 3 -> openHowToPlayTab(2);
+            case 4 -> running.set(false);
+            default -> { /* ignore */ }
+        }
+    }
+
+    private void openHowToPlayTab(int tab) {
+        showingHowToPlay.set(true);
+        howToPlayTab = tab;
+        tabAnimProgress = 0f;
+        engine.setStatusMessage("");
+        transitionTo(VisualPage.HOW_TO_PLAY, false);
     }
 
     private void handlePlayingKey(int keyCode) {
@@ -311,56 +497,94 @@ public class SwingView implements GameView {
     private void handlePausedKey(int keyCode) {
         switch (keyCode) {
             case KeyEvent.VK_P, KeyEvent.VK_ESCAPE -> engine.enqueueCommand(Game::togglePause);
-            case KeyEvent.VK_R -> engine.enqueueCommand(Game::restart);
-            case KeyEvent.VK_M -> engine.returnToMenu();
+            case KeyEvent.VK_R -> triggerStartWithLoading(() -> engine.enqueueCommand(Game::restart));
+            case KeyEvent.VK_M -> {
+                showingHowToPlay.set(false);
+                engine.returnToMenu();
+            }
             default -> { /* abaikan tombol lain */ }
         }
     }
 
     private void handleGameOverKey(int keyCode) {
         switch (keyCode) {
-            case KeyEvent.VK_R, KeyEvent.VK_ENTER -> engine.enqueueCommand(Game::restart);
-            case KeyEvent.VK_M -> engine.returnToMenu();
+            case KeyEvent.VK_R, KeyEvent.VK_ENTER ->
+                triggerStartWithLoading(() -> engine.enqueueCommand(Game::restart));
+            case KeyEvent.VK_M -> {
+                showingHowToPlay.set(false);
+                engine.returnToMenu();
+            }
             case KeyEvent.VK_ESCAPE -> running.set(false);
             default -> { /* abaikan tombol lain */ }
         }
     }
 
+    private static float easeOutCubic(float t) {
+        float inv = 1f - Math.max(0f, Math.min(1f, t));
+        return 1f - inv * inv * inv;
+    }
+
     private record UiButton(Rectangle bounds, String label, String keycap, boolean primary, Runnable action) {}
+    private record HoverZone(Rectangle bounds, String title, String detail) {}
 
     private final class CanvasPanel extends JPanel {
         private final List<UiButton> activeButtons = new ArrayList<>();
+        private final List<HoverZone> hoverZones = new ArrayList<>();
         private int hoverIndex = -1;
         private int pressedIndex = -1;
+        private int mouseX = -1;
+        private int mouseY = -1;
 
         CanvasPanel() {
             setDoubleBuffered(true);
             MouseAdapter mouseHandler = new MouseAdapter() {
                 @Override
                 public void mouseMoved(MouseEvent e) {
-                    int idx = findButtonAt(e.getX(), e.getY());
-                    if (idx != hoverIndex) {
-                        hoverIndex = idx;
-                        repaint();
-                    }
+                    mouseX = e.getX();
+                    mouseY = e.getY();
+                    float nx = (getWidth() > 0) ? ((mouseX / (float) getWidth()) * 2f - 1f) : 0f;
+                    float ny = (getHeight() > 0) ? ((mouseY / (float) getHeight()) * 2f - 1f) : 0f;
+                    backdrop.setMouseNormalized(nx, ny);
+
+                    int idx = findButtonAt(mouseX, mouseY);
+                    hoverIndex = idx;
+                    setCursor((idx >= 0 || currentPage == VisualPage.TITLE_INTRO)
+                        ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                        : Cursor.getDefaultCursor());
                 }
 
                 @Override
                 public void mousePressed(MouseEvent e) {
-                    pressedIndex = findButtonAt(e.getX(), e.getY());
-                    repaint();
+                    mouseX = e.getX();
+                    mouseY = e.getY();
+                    pressedIndex = findButtonAt(mouseX, mouseY);
                 }
 
                 @Override
                 public void mouseReleased(MouseEvent e) {
-                    int idx = findButtonAt(e.getX(), e.getY());
+                    mouseX = e.getX();
+                    mouseY = e.getY();
+                    if (currentPage == VisualPage.TITLE_INTRO) {
+                        enterMenuFromIntro();
+                        requestFocusInWindow();
+                        return;
+                    }
+                    int idx = findButtonAt(mouseX, mouseY);
                     int wasPressed = pressedIndex;
                     pressedIndex = -1;
                     if (idx >= 0 && idx == wasPressed && idx < activeButtons.size()) {
                         activeButtons.get(idx).action().run();
                     }
-                    repaint();
                     requestFocusInWindow();
+                }
+
+                @Override
+                public void mouseExited(MouseEvent e) {
+                    mouseX = -1;
+                    mouseY = -1;
+                    hoverIndex = -1;
+                    pressedIndex = -1;
+                    setCursor(Cursor.getDefaultCursor());
                 }
             };
             addMouseListener(mouseHandler);
@@ -381,197 +605,502 @@ public class SwingView implements GameView {
             super.paintComponent(g);
             Graphics2D g2 = (Graphics2D) g.create();
             try {
-                // Mode pixel tajam untuk seluruh UI & sprite
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF);
                 g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
                 g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
 
-                g2.setColor(BG_CANVAS);
-                g2.fillRect(0, 0, getWidth(), getHeight());
-
-                // Latar tekstur titik pixel halus (quiet world texture)
-                drawSubtlePixelGridBackdrop(g2);
+                // Selalu render latar belakang animasi Green Garden terlebih dulu (untuk glassmorphism)
+                backdrop.render(g2, getWidth(), getHeight(), animTick);
 
                 activeButtons.clear();
-                GameSnapshot snapshot = latestSnapshot.get();
-                if (snapshot == null) {
-                    drawLoadingState(g2);
-                    return;
-                }
+                hoverZones.clear();
 
-                switch (snapshot.state()) {
+                GameSnapshot snapshot = latestSnapshot.get();
+                float ease = easeOutCubic(pageEnterProgress);
+
+                switch (currentPage) {
+                    case BOOT_LOADING -> drawLoadingScreen(
+                        g2,
+                        bootLoadingElapsed / BOOT_LOADING_DURATION,
+                        "NANGOR BLAST",
+                        bootLoadingElapsed < 0.45 ? "Memuat aset pixel Green Garden..." : "Menyiapkan arena 14x10..."
+                    );
+                    case TITLE_INTRO -> drawTitleIntroScreen(g2, ease);
+                    case MISSION_LOADING -> drawLoadingScreen(
+                        g2,
+                        missionLoadingElapsed / MISSION_LOADING_DURATION,
+                        "GREEN GARDEN",
+                        missionLoadingElapsed < 0.28 ? "Memvalidasi peta 14x10..." : "Menempatkan karakter & Boss Draco..."
+                    );
                     case MENU -> {
-                        if (showingHowToPlay.get()) {
-                            drawHowToPlayScreen(g2);
-                        } else {
-                            drawMenuScreen(g2, snapshot);
+                        if (snapshot != null) {
+                            drawMenuScreen(g2, snapshot, ease);
                         }
                     }
-                    case PLAYING -> drawPlayingScreen(g2, snapshot);
+                    case HOW_TO_PLAY -> drawHowToPlayScreen(g2, ease);
+                    case CREDITS -> drawCreditsScreen(g2, ease);
+                    case PLAYING -> {
+                        if (snapshot != null) {
+                            drawPlayingScreen(g2, snapshot, ease);
+                        }
+                    }
                     case PAUSED -> {
-                        drawPlayingScreen(g2, snapshot);
-                        drawPausedOverlay(g2, snapshot);
+                        if (snapshot != null) {
+                            drawPlayingScreen(g2, snapshot, 1f);
+                            drawPausedOverlay(g2, snapshot, ease);
+                        }
                     }
                     case WIN -> {
-                        drawPlayingScreen(g2, snapshot);
-                        drawEndOverlay(g2, snapshot, true);
+                        if (snapshot != null) {
+                            drawPlayingScreen(g2, snapshot, 1f);
+                            drawEndOverlay(g2, snapshot, true, ease);
+                        }
                     }
                     case LOSE -> {
-                        drawPlayingScreen(g2, snapshot);
-                        drawEndOverlay(g2, snapshot, false);
+                        if (snapshot != null) {
+                            drawPlayingScreen(g2, snapshot, 1f);
+                            drawEndOverlay(g2, snapshot, false, ease);
+                        }
                     }
+                }
+
+                // Interactive tooltip jika mouse di atas aset showcase
+                drawActiveHoverTooltip(g2);
+
+                // Pixel curtain transition wipe saat perpindahan halaman utama
+                if (curtainProgress < 1f) {
+                    drawPixelCurtainTransition(g2, curtainProgress);
                 }
             } finally {
                 g2.dispose();
             }
         }
 
-        private void drawSubtlePixelGridBackdrop(Graphics2D g2) {
-            g2.setColor(new Color(0x18, 0x1D, 0x1A));
-            for (int y = 8; y < getHeight(); y += 16) {
-                for (int x = 8; x < getWidth(); x += 16) {
-                    g2.fillRect(x, y, 2, 2);
-                }
-            }
-        }
+        // ==================== LOADING SCREEN ====================
 
-        private void drawLoadingState(Graphics2D g2) {
-            g2.setFont(fontBody);
-            g2.setColor(TEXT_SECONDARY);
-            drawCenteredString(g2, "Menyiapkan Green Garden...", 0, 0, getWidth(), getHeight());
-        }
+        private void drawLoadingScreen(Graphics2D g2, double progressRaw, String title, String subtitle) {
+            double progress = Math.max(0.0, Math.min(1.0, progressRaw));
+            int cardW = 480;
+            int cardH = 224;
+            int cx = (getWidth() - cardW) / 2;
+            int cy = (getHeight() - cardH) / 2 - 12;
 
-        // ==================== MENU SCREEN ====================
+            drawGlassPanel(g2, cx, cy, cardW, cardH, GLASS_PANEL_TINT);
 
-        private void drawMenuScreen(Graphics2D g2, GameSnapshot snapshot) {
-            int leftX = 48;
-            int leftW = 412;
-            int rightX = leftX + leftW + 36;
-            int rightY = 44;
-            int rightW = getWidth() - rightX - 48;
-            int rightH = getHeight() - 88;
-
-            // Quiet eyebrow
-            g2.setFont(fontSmall);
-            g2.setColor(ACCENT);
-            g2.drawString("Green Garden  /  Sector A", leftX, 108);
-
-            // Pixel display headline
             g2.setFont(fontDisplay);
             g2.setColor(PIXEL_OUTLINE);
-            g2.drawString("NANGOR BLAST", leftX + 3, 149);
+            drawCenteredString(g2, title, cx + 2, cy + 28, cardW, 32);
             g2.setColor(TEXT_PRIMARY);
-            g2.drawString("NANGOR BLAST", leftX, 146);
+            drawCenteredString(g2, title, cx, cy + 26, cardW, 32);
 
-            // Plain description
-            g2.setFont(fontSmall);
-            g2.setColor(TEXT_SECONDARY);
-            g2.drawString("Kendalikan Deeper di reruntuhan batu kuno.", leftX, 184);
-            g2.drawString("Kalahkan 5 anomali dan Boss Draco, lalu", leftX, 206);
-            g2.drawString("capai pintu keluar sebelum waktu habis.", leftX, 228);
+            g2.setFont(fontTiny);
+            g2.setColor(ACCENT);
+            drawCenteredString(g2, "Sector A  /  Green Garden Ruins", cx, cy + 56, cardW, 20);
 
-            // Pixel buttons
-            int btnY = 268;
-            int btnW = 304;
-            int btnH = 44;
-            addAndDrawPixelButton(g2, new Rectangle(leftX, btnY, btnW, btnH),
-                "Mulai permainan", "1", true, engine::startGame);
-            addAndDrawPixelButton(g2, new Rectangle(leftX, btnY + 56, btnW, btnH),
-                "Cara bermain", "2", false, () -> {
-                    showingHowToPlay.set(true);
-                    engine.setStatusMessage("");
-                    repaint();
-                });
-            addAndDrawPixelButton(g2, new Rectangle(leftX, btnY + 112, btnW, btnH),
-                "Keluar", "3", false, () -> running.set(false));
+            // Animated Deeper walking across the loading bar!
+            int barX = cx + 36;
+            int barW = cardW - 72;
+            int barY = cy + 126;
+            int barH = 22;
 
-            // Status / error message
-            if (snapshot.statusMessages() != null && !snapshot.statusMessages().isEmpty()) {
-                drawPixelBox(g2, leftX, btnY + 172, leftW - 24, 36, BG_CARD, PIXEL_OUTLINE, SEMANTIC_WARN, PIXEL_SHADOW);
-                g2.setFont(fontTiny);
-                g2.setColor(SEMANTIC_WARN);
-                g2.drawString(snapshot.statusMessages().get(0), leftX + 12, btnY + 194);
+            int walkerX = barX + (int) ((barW - 36) * progress);
+            BufferedImage deeperWalk = atlas.playerFrame(Direction.RIGHT, true, (animTick / 3) % 2);
+            if (deeperWalk != null) {
+                g2.drawImage(deeperWalk, walkerX, barY - 40, 36, 36, null);
             }
 
-            // Right side: Live Animated Green Garden Pixel Diorama
-            drawPixelBox(g2, rightX, rightY, rightW, rightH, BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
-
-            int previewCols = 7;
-            int previewRows = 5;
-            int pTile = 52;
-            int gridW = previewCols * pTile;
-            int gridH = previewRows * pTile;
-            int gx = rightX + (rightW - gridW) / 2;
-            int gy = rightY + 32;
-
-            // Inner pixel inset frame around diorama
-            drawPixelBox(g2, gx - 4, gy - 4, gridW + 8, gridH + 8, PIXEL_OUTLINE, PIXEL_OUTLINE, PIXEL_SHADOW, PIXEL_HILITE);
-
-            char[][] diorama = {
-                {'#', '#', '#', '#', '#', '#', '#'},
-                {'#', 'P', '.', 'o', 'D', '.', 'X'},
-                {'#', '.', '#', '.', 'R', '.', '#'},
-                {'#', '.', 'E', '.', 'O', 'B', '#'},
-                {'#', '#', '#', '#', '#', '#', '#'}
-            };
-
-            BufferedImage floorImg = atlas.get("floor");
-            for (int r = 0; r < previewRows; r++) {
-                for (int c = 0; c < previewCols; c++) {
-                    int tx = gx + c * pTile;
-                    int ty = gy + r * pTile;
-                    if (floorImg != null) {
-                        g2.drawImage(floorImg, tx, ty, pTile, pTile, null);
-                    }
-                    char ch = diorama[r][c];
-                    if (ch != '.') {
-                        BufferedImage sp = (ch == 'P')
-                            ? atlas.playerFrame(Direction.DOWN, false, (animTick / 8) % 2)
-                            : atlas.forTileSymbol(ch, false, animTick);
-                        if (sp != null) {
-                            g2.drawImage(sp, tx, ty, pTile, pTile, null);
-                        }
-                    }
+            // Segmented pixel progress bar
+            drawPixelBox(g2, barX, barY, barW, barH, BG_CANVAS, PIXEL_OUTLINE, PIXEL_SHADOW, PIXEL_HILITE);
+            int totalCells = 16;
+            int filledCells = (int) Math.round(progress * totalCells);
+            int cellGap = 3;
+            int cellW = (barW - 12 - (totalCells - 1) * cellGap) / totalCells;
+            for (int i = 0; i < totalCells; i++) {
+                int bx = barX + 6 + i * (cellW + cellGap);
+                boolean filled = i < filledCells;
+                g2.setColor(filled ? ACCENT : new Color(0x1E, 0x28, 0x22));
+                g2.fillRect(bx, barY + 5, cellW, barH - 10);
+                if (filled) {
+                    g2.setColor(ACCENT_HILITE);
+                    g2.fillRect(bx, barY + 5, cellW, 2);
                 }
             }
 
-            // Animated sprite legend strip inside diorama panel
-            int legendY = gy + gridH + 28;
-            drawSpriteCaption(g2, gx, legendY,
-                atlas.playerFrame(Direction.DOWN, false, (animTick / 8) % 2), "Deeper");
-            drawSpriteCaption(g2, gx + 128, legendY,
-                atlas.forTileSymbol('B', false, animTick), "Draco");
-            drawSpriteCaption(g2, gx + 248, legendY,
-                atlas.get("reinforced"), "Batu R");
-
-            drawSpriteCaption(g2, gx, legendY + 48,
-                atlas.forTileSymbol('o', false, animTick), "Normal");
-            drawSpriteCaption(g2, gx + 128, legendY + 48,
-                atlas.forTileSymbol('O', false, animTick), "Pumped");
-            drawSpriteCaption(g2, gx + 248, legendY + 48,
-                atlas.forTileSymbol('@', false, animTick), "Remote");
-        }
-
-        private void drawSpriteCaption(Graphics2D g2, int x, int y, BufferedImage img, String label) {
-            drawPixelBox(g2, x, y, 36, 36, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
-            if (img != null) {
-                g2.drawImage(img, x + 2, y + 2, 32, 32, null);
-            }
             g2.setFont(fontTiny);
             g2.setColor(TEXT_SECONDARY);
-            g2.drawString(label, x + 44, y + 22);
+            g2.drawString(subtitle, barX, barY + 46);
+
+            String pct = ((int) Math.round(progress * 100)) + "%";
+            FontMetrics fm = g2.getFontMetrics();
+            g2.setColor(TEXT_PRIMARY);
+            g2.drawString(pct, barX + barW - fm.stringWidth(pct), barY + 46);
         }
 
-        // ==================== HOW TO PLAY (PIXEL RULES) ====================
+        // ==================== MINIMALIST TITLE INTRO (CLICK TO PLAY) ====================
 
-        private void drawHowToPlayScreen(Graphics2D g2) {
+        private void drawTitleIntroScreen(Graphics2D g2, float ease) {
+            // Minimalist dark emerald veil over the living background so it stays calm & uncluttered
+            g2.setColor(new Color(0x0A, 0x10, 0x0D, 212));
+            g2.fillRect(0, 0, getWidth(), getHeight());
+
+            int centerX = getWidth() / 2;
+            int centerY = getHeight() / 2;
+            int riseY = (int) ((1f - ease) * 24);
+
+            // Minimalist animated Anak ITB pixel character breathing in the center
+            BufferedImage playerIdle = atlas.playerFrame(Direction.DOWN, false, (animTick / 10) % 2);
+            if (playerIdle != null) {
+                int pSize = 84;
+                // Subtle emerald pedestal shadow
+                g2.setColor(new Color(0x74, 0xC6, 0x67, 28));
+                g2.fillRect(centerX - 32, centerY - 62 + riseY, 64, 8);
+                g2.drawImage(playerIdle, centerX - pSize / 2, centerY - 142 + riseY, pSize, pSize, null);
+            }
+
+            // Minimalist stacked pixel title
+            g2.setFont(fontDisplay.deriveFont(30f));
+            g2.setColor(PIXEL_OUTLINE);
+            drawCenteredString(g2, "NANGOR", 0, centerY - 38 + riseY + 3, getWidth(), 36);
+            g2.setColor(TEXT_PRIMARY);
+            drawCenteredString(g2, "NANGOR", 0, centerY - 38 + riseY, getWidth(), 36);
+
+            g2.setFont(fontDisplay.deriveFont(26f));
+            g2.setColor(PIXEL_OUTLINE);
+            drawCenteredString(g2, "BLAST", 0, centerY + 2 + riseY + 3, getWidth(), 32);
+            g2.setColor(MENU_GREEN);
+            drawCenteredString(g2, "BLAST", 0, centerY + 2 + riseY, getWidth(), 32);
+
+            // Thin emerald pixel accent line expanding outward on entrance
+            int lineW = (int) (160 * ease);
+            g2.setColor(MENU_GREEN);
+            g2.fillRect(centerX - lineW / 2, centerY + 46 + riseY, lineW, 2);
+
+            // Quiet subtitle
+            g2.setFont(fontTiny);
+            g2.setColor(TEXT_MUTED);
+            drawCenteredString(g2, "GREEN GARDEN  /  IF2010 OOP", 0, centerY + 58 + riseY, getWidth(), 20);
+
+            // Pulsing minimalist "CLICK TO PLAY" prompt at the bottom
+            float pulse = 0.45f + 0.55f * (float) ((Math.sin(titleIntroElapsed * 3.4) + 1.0) * 0.5);
+            int alpha = Math.max(90, Math.min(255, (int) (pulse * 255 * ease)));
+            int promptY = getHeight() - 96;
+
+            g2.setFont(fontBodyBold);
+            g2.setColor(new Color(MENU_GREEN_HI.getRed(), MENU_GREEN_HI.getGreen(), MENU_GREEN_HI.getBlue(), alpha));
+            drawCenteredString(g2, "CLICK TO PLAY", 0, promptY, getWidth(), 24);
+
+            g2.setFont(fontTiny);
+            g2.setColor(new Color(TEXT_MUTED.getRed(), TEXT_MUTED.getGreen(), TEXT_MUTED.getBlue(), alpha));
+            drawCenteredString(g2, "atau tekan tombol apa saja", 0, promptY + 24, getWidth(), 18);
+        }
+
+        // ==================== CREDITS OVERLAY (K01-A) ====================
+
+        private void drawCreditsScreen(Graphics2D g2, float ease) {
+            int slideY = (int) ((1f - ease) * 16);
+            int cardW = 540;
+            int cardH = 380;
+            int cx = (getWidth() - cardW) / 2;
+            int cy = (getHeight() - cardH) / 2 + slideY;
+            drawGlassPanel(g2, cx, cy, cardW, cardH, GLASS_PANEL_TINT);
+
+            int padX = cx + 28;
+            g2.setFont(fontDisplay);
+            g2.setColor(TEXT_PRIMARY);
+            g2.drawString("CREDITS", padX, cy + 44);
+
+            g2.setFont(fontTiny);
+            g2.setColor(MENU_GREEN_HI);
+            g2.drawString("Kelompok K01-A  /  IF2010 OOP 2026", padX, cy + 64);
+
+            String[][] members = {
+                {"Putu Nasya Adfarizka W.", "Game Core & Flow"},
+                {"Irghi Satya Priangga", "Map, Block & GUI"},
+                {"Muhammad Faisal R.", "Player, Power-Up & Score"},
+                {"Rijal Kholis Al-Ausath", "Bomb & Explosion"},
+                {"Mouristio R. A. K. L. P.", "Enemy & Boss Draco"}
+            };
+
+            int ry = cy + 96;
+            for (String[] m : members) {
+                drawGlassCard(g2, padX, ry, cardW - 56, 36, false);
+                g2.setFont(fontSmall);
+                g2.setColor(TEXT_PRIMARY);
+                g2.drawString(m[0], padX + 12, ry + 22);
+                g2.setFont(fontTiny);
+                g2.setColor(MENU_GREEN_HI);
+                FontMetrics fm = g2.getFontMetrics();
+                g2.drawString(m[1], padX + cardW - 68 - fm.stringWidth(m[1]), ry + 22);
+                ry += 44;
+            }
+
+            addAndDrawPixelButton(g2, new Rectangle(padX, cy + cardH - 56, 220, 40),
+                "Kembali ke menu", "ESC", false, () -> {
+                    showingCredits.set(false);
+                    transitionTo(VisualPage.MENU, false);
+                });
+        }
+
+        // ==================== MENU SCREEN (CINEMATIC FIGHTER LAYOUT + GREEN GLASSMORPHISM) ====================
+
+        private void drawMenuScreen(Graphics2D g2, GameSnapshot snapshot, float ease) {
+            int slideX = (int) ((1f - ease) * -22);
+            int slideY = (int) ((1f - ease) * 14);
+            int marginX = 52;
+
+            // 1. Top-Left Stacked Pixel Logo (hijau Green Garden)
+            int logoX = marginX + slideX;
+            int logoY = 54;
+            g2.setFont(fontDisplay.deriveFont(24f));
+            g2.setColor(PIXEL_OUTLINE);
+            g2.drawString("NANGOR", logoX + 3, logoY + 3);
+            g2.setColor(TEXT_PRIMARY);
+            g2.drawString("NANGOR", logoX, logoY);
+
+            g2.setFont(fontDisplay.deriveFont(20f));
+            g2.setColor(PIXEL_OUTLINE);
+            g2.drawString("BLAST", logoX + 3, logoY + 29);
+            g2.setColor(MENU_GREEN);
+            g2.drawString("BLAST", logoX, logoY + 26);
+
+            g2.setFont(fontTiny);
+            g2.setColor(MENU_GREEN_HI);
+            g2.drawString("GREEN GARDEN  /  SECTOR A", logoX, logoY + 46);
+
+            // 2. Top-Right Slanted Glassmorphism Utility Tabs (unik, tanpa duplikat menu kiri!)
+            int topBtnH = 34;
+            int topBtnW = 124;
+            int topGap = 12;
+            int topStartX = getWidth() - marginX - (topBtnW * 2 + topGap);
+            int topY = 30 - (int) ((1f - ease) * 12);
+
+            addAndDrawSlantedTab(g2, new Rectangle(topStartX, topY, topBtnW, topBtnH),
+                "TITLE", () -> {
+                    titleIntroElapsed = 0.0;
+                    transitionTo(VisualPage.TITLE_INTRO, true);
+                });
+            addAndDrawSlantedTab(g2, new Rectangle(topStartX + topBtnW + topGap, topY, topBtnW, topBtnH),
+                "CREDITS", () -> {
+                    showingCredits.set(true);
+                    transitionTo(VisualPage.CREDITS, false);
+                });
+
+            // 3. Left Floating Vertical Stack of Slanted Glassmorphism Menu Buttons
+            String[] menuLabels = {
+                "START - GREEN GARDEN",
+                "HOW TO PLAY",
+                "RULES & BLOCKS",
+                "BOMBS & POWER-UPS",
+                "EXIT"
+            };
+            String[] menuDescriptions = {
+                "Mulai misi Green Garden 14x10. Kalahkan 5 Normal Enemy & Boss Draco, lalu capai Exit.",
+                "Pelajari kontrol keyboard & mouse untuk bergerak, memasang bom, dan detonasi remote.",
+                "Lihat aturan blok Indestructible (#), Destructible (D), dan batu kuno Reinforced (R).",
+                "Kenali Normal, Pumped, dan Remote Bomb serta seluruh 5 jenis Power-Up.",
+                "Keluar dari Nangor Blast dan tutup jendela permainan."
+            };
+
+            int listX = marginX + slideX;
+            int listY = 148;
+            int itemW = 312;
+            int itemH = 42;
+            int itemGap = 14;
+
+            for (int i = 0; i < menuLabels.length; i++) {
+                final int idx = i;
+                int iy = listY + i * (itemH + itemGap);
+                Rectangle bounds = new Rectangle(listX, iy, itemW, itemH);
+
+                if (bounds.contains(mouseX, mouseY)) {
+                    menuSelectedIndex = idx;
+                }
+                boolean isSelected = (menuSelectedIndex == idx);
+                addAndDrawSlantedMenuButton(g2, bounds, menuLabels[i], isSelected, () -> activateMenuItem(idx));
+            }
+
+            // 4. Bottom Full-Width Slim Glassmorphism Description Bar
+            int descW = getWidth() - marginX * 2;
+            int descH = 38;
+            int descX = marginX;
+            int descY = getHeight() - 102 + slideY;
+
+            drawSlantedGlassBar(g2, descX, descY, descW, descH, 10, MENU_GLASS, MENU_GREEN_RIM);
+
+            boolean hasCustomMsg = snapshot.statusMessages() != null && !snapshot.statusMessages().isEmpty();
+            String descText = hasCustomMsg
+                ? snapshot.statusMessages().get(0)
+                : menuDescriptions[Math.max(0, Math.min(menuDescriptions.length - 1, menuSelectedIndex))];
+
+            g2.setFont(fontTiny);
+            g2.setColor(hasCustomMsg ? SEMANTIC_WARN : TEXT_PRIMARY);
+            FontMetrics fm = g2.getFontMetrics();
+            int dTextY = descY + (descH + fm.getAscent() - fm.getDescent()) / 2;
+            g2.drawString(descText, descX + 20, dTextY);
+
+            // 5. Bottom-Left Control Hints
+            int hintY = descY + descH + 16;
+            drawMiniControl(g2, descX, hintY, "W/S", "SELECT");
+            drawMiniControl(g2, descX + 116, hintY, "ENTER", "CONFIRM");
+            drawMiniControl(g2, descX + 264, hintY, "ESC", "EXIT");
+        }
+
+        private void addAndDrawSlantedMenuButton(
+            Graphics2D g2,
+            Rectangle bounds,
+            String label,
+            boolean selected,
+            Runnable action
+        ) {
+            int idx = activeButtons.size();
+            activeButtons.add(new UiButton(bounds, label, "", selected, action));
+            boolean pressed = (idx == pressedIndex);
+
+            int slant = 12;
+            int bx = bounds.x + (selected ? 8 : 0);
+            int by = bounds.y + (pressed ? 2 : 0);
+            int bw = bounds.width;
+            int bh = bounds.height;
+
+            if (selected) {
+                // Solid emerald Green Garden highlight bar
+                Polygon shadowPoly = slantedRect(bx + 2, by + 3, bw, bh, slant);
+                g2.setColor(new Color(0, 0, 0, 125));
+                g2.fillPolygon(shadowPoly);
+
+                Polygon poly = slantedRect(bx, by, bw, bh, slant);
+                g2.setColor(MENU_GREEN);
+                g2.fillPolygon(poly);
+
+                g2.setColor(MENU_GREEN_HI);
+                g2.drawLine(bx + slant, by + 1, bx + bw - 2, by + 1);
+                g2.setColor(MENU_GREEN_SH);
+                g2.drawLine(bx + 1, by + bh - 1, bx + bw - slant, by + bh - 1);
+                g2.setColor(PIXEL_OUTLINE);
+                g2.drawPolygon(poly);
+
+                g2.setFont(fontBodyBold);
+                g2.setColor(ACCENT_INK);
+                FontMetrics fm = g2.getFontMetrics();
+                int ty = by + (bh + fm.getAscent() - fm.getDescent()) / 2;
+                g2.drawString(label, bx + 22, ty);
+            } else {
+                // Frosted dark glassmorphism slanted bar dengan rim hijau
+                drawSlantedGlassBar(g2, bx, by, bw, bh, slant, MENU_GLASS, MENU_GREEN_RIM);
+
+                g2.setFont(fontSmall);
+                g2.setColor(TEXT_PRIMARY);
+                FontMetrics fm = g2.getFontMetrics();
+                int ty = by + (bh + fm.getAscent() - fm.getDescent()) / 2;
+                g2.drawString(label, bx + 22, ty);
+            }
+        }
+
+        private void addAndDrawSlantedTab(
+            Graphics2D g2,
+            Rectangle bounds,
+            String label,
+            Runnable action
+        ) {
+            int idx = activeButtons.size();
+            activeButtons.add(new UiButton(bounds, label, "", false, action));
+            boolean hovered = (idx == hoverIndex);
+            boolean pressed = (idx == pressedIndex);
+
+            int slant = 10;
+            int bx = bounds.x;
+            int by = bounds.y + (pressed ? 2 : 0);
+            int bw = bounds.width;
+            int bh = bounds.height;
+
+            Color fill = hovered ? MENU_GLASS_HOVER : MENU_GLASS;
+            Color rim = hovered ? MENU_GREEN : MENU_GREEN_RIM;
+            drawSlantedGlassBar(g2, bx, by, bw, bh, slant, fill, rim);
+
+            g2.setFont(fontTiny);
+            g2.setColor(hovered ? MENU_GREEN_HI : TEXT_PRIMARY);
+            drawCenteredString(g2, label, bx, by, bw, bh);
+        }
+
+        private void drawSlantedGlassBar(
+            Graphics2D g2,
+            int x,
+            int y,
+            int w,
+            int h,
+            int slant,
+            Color tint,
+            Color rimColor
+        ) {
+            Polygon poly = slantedRect(x, y, w, h, slant);
+
+            // Soft drop shadow
+            g2.setColor(new Color(0, 0, 0, 80));
+            g2.fillPolygon(slantedRect(x + 2, y + 3, w, h, slant));
+
+            // Real blurred frosted backdrop clipped to parallelogram
+            Graphics2D clipped = (Graphics2D) g2.create();
+            try {
+                clipped.setClip(poly);
+                backdrop.paintBlurredRegion(clipped, x, y, w, h, getWidth(), getHeight());
+                clipped.setColor(tint);
+                clipped.fillPolygon(poly);
+
+                // Top glass sheen
+                GradientPaint sheen = new GradientPaint(x, y, GLASS_SHEEN_TOP, x, y + h / 2, GLASS_SHEEN_BOT);
+                clipped.setPaint(sheen);
+                clipped.fillRect(x, y, w, Math.max(6, h / 2));
+            } finally {
+                clipped.dispose();
+            }
+
+            // Crisp rim border
+            g2.setColor(rimColor);
+            g2.drawPolygon(poly);
+        }
+
+        private Polygon slantedRect(int x, int y, int w, int h, int slant) {
+            Polygon p = new Polygon();
+            p.addPoint(x + slant, y);
+            p.addPoint(x + w, y);
+            p.addPoint(x + w - slant, y + h);
+            p.addPoint(x, y + h);
+            return p;
+        }
+
+        private void drawInteractiveAssetBadge(
+            Graphics2D g2,
+            int x,
+            int y,
+            int w,
+            BufferedImage img,
+            String label,
+            String detail
+        ) {
+            Rectangle rect = new Rectangle(x, y, w, 46);
+            boolean hovered = rect.contains(mouseX, mouseY);
+            drawGlassCard(g2, x, y, w, 46, hovered);
+            if (img != null) {
+                g2.drawImage(img, x + 7, y + 7, 32, 32, null);
+            }
+            g2.setFont(fontTiny);
+            g2.setColor(hovered ? ACCENT_HILITE : TEXT_PRIMARY);
+            g2.drawString(label, x + 46, y + 27);
+            hoverZones.add(new HoverZone(rect, label, detail));
+        }
+
+        // ==================== HOW TO PLAY (INTERACTIVE TABS + GLASSMORPHISM) ====================
+
+        private void drawHowToPlayScreen(Graphics2D g2, float ease) {
+            int slideY = (int) ((1f - ease) * 16);
             int cardX = 56;
-            int cardY = 36;
+            int cardY = 36 + slideY;
             int cardW = getWidth() - 112;
-            int cardH = getHeight() - 72;
-            drawPixelBox(g2, cardX, cardY, cardW, cardH, BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            int cardH = getHeight() - 80;
+            drawGlassPanel(g2, cardX, cardY, cardW, cardH, GLASS_PANEL_TINT);
 
             int padX = cardX + 28;
+            int innerW = cardW - 56;
             int y = cardY + 40;
 
             g2.setFont(fontDisplay);
@@ -582,115 +1111,129 @@ public class SwingView implements GameView {
             g2.setColor(ACCENT);
             g2.drawString("Green Garden  /  14x10  /  300 detik", padX, y + 20);
 
-            // Pixel divider line
-            g2.setColor(PIXEL_OUTLINE);
-            g2.fillRect(padX, y + 32, cardW - 56, 2);
-            g2.setColor(PIXEL_HILITE);
-            g2.fillRect(padX, y + 34, cardW - 56, 2);
-
-            // Two pixel-boxed sections: Controls (left) & Rules (right)
-            int colY = y + 48;
-            int col1W = 360;
-            int col2X = padX + col1W + 20;
-            int col2W = (cardW - 56) - col1W - 20;
-            int colH = 224;
-
-            // Left box: Controls
-            drawPixelBox(g2, padX, colY, col1W, colH, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
-            g2.setFont(fontBodyBold);
-            g2.setColor(TEXT_PRIMARY);
-            g2.drawString("Kontrol", padX + 16, colY + 26);
-
-            int rowY = colY + 54;
-            drawControlRow(g2, padX + 16, rowY, "WASD", "Bergerak 4 arah");
-            drawControlRow(g2, padX + 16, rowY + 34, "B / SPC", "Pasang bom");
-            drawControlRow(g2, padX + 16, rowY + 68, "E", "Ganti jenis bom");
-            drawControlRow(g2, padX + 16, rowY + 102, "Q", "Detonate Remote");
-            drawControlRow(g2, padX + 16, rowY + 136, "P", "Jeda permainan");
-
-            // Right box: Rules
-            drawPixelBox(g2, col2X, colY, col2W, colH, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
-            g2.setFont(fontBodyBold);
-            g2.setColor(TEXT_PRIMARY);
-            g2.drawString("Aturan Green Garden", col2X + 16, colY + 26);
-
-            String[] rules = {
-                "Kalahkan 5 Normal Enemy & Boss Draco,",
-                "lalu masuk ke pintu keluar (Exit).",
-                "Blok D hancur oleh semua bom (30% item).",
-                "Batu kuno R hanya hancur oleh Pumped Bomb.",
-                "Draco hanya bisa dilukai saat rentan."
-            };
-            g2.setFont(fontTiny);
-            int ry = colY + 54;
-            for (int i = 0; i < rules.length; i++) {
-                // Pixel bullet square
-                if (i != 1) {
-                    g2.setColor(ACCENT);
-                    g2.fillRect(col2X + 16, ry - 7, 6, 6);
-                }
-                g2.setColor(TEXT_SECONDARY);
-                g2.drawString(rules[i], col2X + 30, ry);
-                ry += (i == 0 ? 22 : 34);
+            // Interactive 3-Tab Switcher
+            int tabY = y + 36;
+            int tabW = (innerW - 16) / 3;
+            String[] tabLabels = {"Kontrol", "Aturan & Blok", "Bom & Item"};
+            for (int i = 0; i < 3; i++) {
+                final int tabIdx = i;
+                Rectangle tb = new Rectangle(padX + i * (tabW + 8), tabY, tabW, 38);
+                boolean selected = (howToPlayTab == i);
+                addAndDrawPixelButton(g2, tb, tabLabels[i], String.valueOf(i + 1), selected, () -> {
+                    howToPlayTab = tabIdx;
+                    tabAnimProgress = 0f;
+                });
             }
 
-            // Bottom Power-Up strip inside pixel box
-            int puY = colY + colH + 16;
-            drawPixelBox(g2, padX, puY, cardW - 56, 72, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
-            g2.setFont(fontTiny);
-            g2.setColor(TEXT_MUTED);
-            g2.drawString("Power-Up", padX + 16, puY + 20);
+            // Tab content area with slide-in animation
+            int contentY = tabY + 52;
+            int contentH = cardH - 224;
+            int tabSlide = (int) ((1f - easeOutCubic(tabAnimProgress)) * 12);
+            drawGlassCard(g2, padX, contentY + tabSlide, innerW, contentH, false);
 
-            int bob = ((animTick / 6) % 2 == 0) ? 0 : -2;
-            drawPowerUpMini(g2, padX + 16, puY + 28 + bob, "powerup_bomb", "Bomb Up");
-            drawPowerUpMini(g2, padX + 180, puY + 28 + bob, "powerup_fire", "Fire Up");
-            drawPowerUpMini(g2, padX + 344, puY + 28 + bob, "powerup_speed", "Speed Up");
-            drawPowerUpMini(g2, padX + 516, puY + 28 + bob, "powerup_remote", "Remote");
-            drawPowerUpMini(g2, padX + 676, puY + 28 + bob, "powerup_heart", "Heart");
+            int cx = padX + 20;
+            int cy = contentY + 28 + tabSlide;
 
-            // Back pixel button
-            addAndDrawPixelButton(g2, new Rectangle(padX, cardY + cardH - 60, 240, 42),
+            if (howToPlayTab == 0) {
+                g2.setFont(fontBodyBold);
+                g2.setColor(TEXT_PRIMARY);
+                g2.drawString("Kontrol Keyboard & Mouse", cx, cy);
+
+                int rowY = cy + 34;
+                drawControlRow(g2, cx, rowY, "WASD / PANAH", "Bergerak 4 arah (atas, bawah, kiri, kanan)");
+                drawControlRow(g2, cx, rowY + 38, "B / SPASI", "Pasang bom pada posisi Deeper");
+                drawControlRow(g2, cx, rowY + 76, "E / KLIK HUD", "Ganti tipe bom (Normal / Pumped / Remote)");
+                drawControlRow(g2, cx, rowY + 114, "Q", "Ledakkan seluruh Remote Bomb aktif");
+                drawControlRow(g2, cx, rowY + 152, "P / ESC", "Jeda permainan (Pause)");
+            } else if (howToPlayTab == 1) {
+                g2.setFont(fontBodyBold);
+                g2.setColor(TEXT_PRIMARY);
+                g2.drawString("Aturan Misi & Jenis Blok Green Garden", cx, cy);
+
+                String[] rules = {
+                    "Kalahkan 5 Normal Enemy (E) dan Boss Draco (B), lalu masuk ke Exit (X).",
+                    "Indestructible Block (#): tidak dapat dihancurkan, menghentikan ledakan.",
+                    "Destructible Block (D): hancur oleh semua bom, 30% drop Power-Up.",
+                    "Reinforced Block (R): batu kuno khas Green Garden, hanya hancur oleh Pumped Bomb.",
+                    "Boss Draco punya 8 HP (2 fase) dan hanya bisa dilukai saat dalam kondisi rentan."
+                };
+                g2.setFont(fontTiny);
+                int ry = cy + 34;
+                for (String rule : rules) {
+                    g2.setColor(ACCENT);
+                    g2.fillRect(cx, ry - 7, 6, 6);
+                    g2.setColor(TEXT_SECONDARY);
+                    g2.drawString(rule, cx + 16, ry);
+                    ry += 34;
+                }
+            } else {
+                g2.setFont(fontBodyBold);
+                g2.setColor(TEXT_PRIMARY);
+                g2.drawString("Jenis Bom & 5 Power-Up", cx, cy);
+
+                int by = cy + 20;
+                int bw = (innerW - 60) / 3;
+                drawInteractiveAssetBadge(g2, cx, by, bw,
+                    atlas.forTileSymbol('o', false, animTick),
+                    "Normal (3s)", "Bom standar. Fuse 3 detik, 1 damage Boss.");
+                drawInteractiveAssetBadge(g2, cx + bw + 10, by, bw,
+                    atlas.forTileSymbol('O', false, animTick),
+                    "Pumped (4.5s)", "Jangkauan +2 tile, hancurkan Batu R, 2 damage Boss.");
+                drawInteractiveAssetBadge(g2, cx + (bw + 10) * 2, by, bw,
+                    atlas.forTileSymbol('@', false, animTick),
+                    "Remote (Q)", "Aktif setelah dapat Remote Detonator.");
+
+                int puY = by + 70;
+                int bob = ((animTick / 6) % 2 == 0) ? 0 : -2;
+                int pw = (innerW - 56) / 3;
+                drawInteractiveAssetBadge(g2, cx, puY + bob, pw, atlas.get("powerup_bomb"),
+                    "Bomb Up", "Tambah kapasitas bom aktif +1 (maks 3).");
+                drawInteractiveAssetBadge(g2, cx + pw + 8, puY + bob, pw, atlas.get("powerup_fire"),
+                    "Fire Up", "Tambah jangkauan ledakan +1 tile (maks 5).");
+                drawInteractiveAssetBadge(g2, cx + (pw + 8) * 2, puY + bob, pw, atlas.get("powerup_speed"),
+                    "Speed Up", "Tambah kecepatan gerak +50% (maks +100%).");
+                drawInteractiveAssetBadge(g2, cx, puY + 56 + bob, pw, atlas.get("powerup_remote"),
+                    "Remote", "Membuka kemampuan menggunakan Remote Bomb.");
+                drawInteractiveAssetBadge(g2, cx + pw + 8, puY + 56 + bob, pw, atlas.get("powerup_heart"),
+                    "Heart", "Tambah 1 nyawa player (maks 5).");
+            }
+
+            // Back button
+            addAndDrawPixelButton(g2, new Rectangle(padX, cardY + cardH - 58, 240, 42),
                 "Kembali ke menu", "ESC", false, () -> {
                     showingHowToPlay.set(false);
-                    repaint();
+                    transitionTo(VisualPage.MENU, false);
                 });
-        }
-
-        private void drawPowerUpMini(Graphics2D g2, int x, int y, String spriteKey, String label) {
-            BufferedImage img = atlas.get(spriteKey);
-            if (img != null) {
-                g2.drawImage(img, x, y, 30, 30, null);
-            }
-            g2.setFont(fontTiny);
-            g2.setColor(TEXT_SECONDARY);
-            g2.drawString(label, x + 38, y + 20);
         }
 
         // ==================== PLAYING SCREEN ====================
 
-        private void drawPlayingScreen(Graphics2D g2, GameSnapshot snapshot) {
+        private void drawPlayingScreen(Graphics2D g2, GameSnapshot snapshot, float ease) {
             int arenaX = PAD;
             int arenaY = PAD;
 
-            // Pixel beveled frame around arena
-            drawPixelBox(g2, arenaX - 6, arenaY - 6, ARENA_W + 12, ARENA_H + 12,
-                BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            // Dim background slightly so the active 14x10 pixel arena pops sharply
+            g2.setColor(new Color(0x0B, 0x10, 0x0D, 145));
+            g2.fillRect(0, 0, getWidth(), getHeight());
+
+            // Glassmorphism frame around the crisp 14x10 pixel arena
+            drawGlassPanel(g2, arenaX - 6, arenaY - 6, ARENA_W + 12, ARENA_H + 12, GLASS_PANEL_TINT);
             drawArenaGrid(g2, snapshot, arenaX, arenaY);
 
-            // Pixel status bar below arena
+            // Glass status bar below arena
             int statusY = arenaY + ARENA_H + 16;
-            drawPixelBox(g2, arenaX, statusY, ARENA_W, STATUS_H, BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            drawGlassPanel(g2, arenaX, statusY, ARENA_W, STATUS_H, GLASS_PANEL_TINT);
             g2.setColor(ACCENT);
-            g2.fillRect(arenaX + 12, statusY + 18, 6, 6);
+            g2.fillRect(arenaX + 14, statusY + 19, 6, 6);
 
             String statusText = (snapshot.statusMessages() != null && !snapshot.statusMessages().isEmpty())
                 ? snapshot.statusMessages().get(0)
                 : "Kalahkan semua musuh dan capai Exit";
             g2.setFont(fontTiny);
             g2.setColor(TEXT_SECONDARY);
-            g2.drawString(statusText, arenaX + 26, statusY + 25);
+            g2.drawString(statusText, arenaX + 28, statusY + 26);
 
-            // Right Sidebar Pixel HUD
+            // Right Glassmorphism Interactive HUD Sidebar
             int sideX = arenaX + ARENA_W + GAP;
             int sideY = PAD;
             int sideH = ARENA_H + 16 + STATUS_H;
@@ -742,13 +1285,9 @@ public class SwingView implements GameView {
                         }
                     }
 
-                    // Boss warning animated overlay
                     if (warnings != null && warnings.contains(new Position(x, y)) && symbol != '#') {
                         if (warningImg != null) {
                             g2.drawImage(warningImg, px, py, TILE_SIZE, TILE_SIZE, null);
-                        } else {
-                            g2.setColor(new Color(214, 90, 82, 100));
-                            g2.fillRect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4);
                         }
                     }
                 }
@@ -757,20 +1296,20 @@ public class SwingView implements GameView {
 
         private void drawFallbackTile(Graphics2D g2, char symbol, int px, int py) {
             drawPixelBox(g2, px + 4, py + 4, TILE_SIZE - 8, TILE_SIZE - 8,
-                BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+                GLASS_CARD_TINT, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
             g2.setFont(fontTitle);
             g2.setColor(TEXT_PRIMARY);
             drawCenteredString(g2, String.valueOf(symbol), px, py, TILE_SIZE, TILE_SIZE);
         }
 
         private void drawSidebarHud(Graphics2D g2, GameSnapshot snapshot, int x, int y, int w, int h) {
-            drawPixelBox(g2, x, y, w, h, BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            drawGlassPanel(g2, x, y, w, h, GLASS_PANEL_TINT);
 
             int innerX = x + 16;
             int innerW = w - 32;
-            int curY = y + 28;
+            int curY = y + 26;
 
-            // Header
+            // Header + clickable Pause button
             g2.setFont(fontTitle);
             g2.setColor(TEXT_PRIMARY);
             g2.drawString("Green Garden", innerX, curY);
@@ -778,18 +1317,21 @@ public class SwingView implements GameView {
             g2.setColor(TEXT_MUTED);
             g2.drawString("Nangor Blast", innerX, curY + 16);
 
-            // Time & Score pixel stat cards
+            addAndDrawCompactButton(g2, new Rectangle(innerX + innerW - 72, y + 14, 72, 28),
+                "PAUSE", false, () -> engine.enqueueCommand(Game::togglePause));
+
+            // Time & Score glass cards
             curY += 28;
-            int halfW = (innerW - 12) / 2;
-            drawStatCard(g2, innerX, curY, halfW, 64, "Waktu",
+            int halfW = (innerW - 10) / 2;
+            drawStatCard(g2, innerX, curY, halfW, 62, "Waktu",
                 formatTime(snapshot.remainingSeconds()),
                 snapshot.remainingSeconds() <= 30 ? SEMANTIC_DANGER : TEXT_PRIMARY);
-            drawStatCard(g2, innerX + halfW + 12, curY, halfW, 64, "Skor",
+            drawStatCard(g2, innerX + halfW + 10, curY, halfW, 62, "Skor",
                 String.valueOf(snapshot.score()), TEXT_PRIMARY);
 
-            // Lives pixel card
-            curY += 76;
-            drawPixelBox(g2, innerX, curY, innerW, 56, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            // Lives glass card
+            curY += 72;
+            drawGlassCard(g2, innerX, curY, innerW, 54, false);
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
             g2.drawString("Nyawa", innerX + 12, curY + 18);
@@ -798,7 +1340,7 @@ public class SwingView implements GameView {
             int maxDisplayLives = Math.max(3, Math.min(5, snapshot.lives()));
             for (int i = 0; i < maxDisplayLives; i++) {
                 int hx = innerX + 12 + i * 26;
-                int hy = curY + 26;
+                int hy = curY + 24;
                 if (heartImg != null) {
                     if (i >= snapshot.lives()) {
                         g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.22f));
@@ -811,42 +1353,55 @@ public class SwingView implements GameView {
             g2.setColor(TEXT_SECONDARY);
             String livesText = snapshot.lives() + "/5";
             FontMetrics fm = g2.getFontMetrics();
-            g2.drawString(livesText, innerX + innerW - 12 - fm.stringWidth(livesText), curY + 42);
+            g2.drawString(livesText, innerX + innerW - 12 - fm.stringWidth(livesText), curY + 40);
 
-            // Active Bomb pixel card (with animated bomb sprite!)
-            curY += 68;
-            drawPixelBox(g2, innerX, curY, innerW, 78, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            // Interactive Bomb Selector (klik langsung untuk ganti bom!)
+            curY += 64;
+            drawGlassCard(g2, innerX, curY, innerW, 96, false);
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
-            g2.drawString("Bom aktif", innerX + 12, curY + 18);
+            g2.drawString("Pilih bom (klik / E)", innerX + 12, curY + 18);
 
             BombType selected = snapshot.selectedBombType() != null ? snapshot.selectedBombType() : BombType.NORMAL;
-            drawPixelBox(g2, innerX + 12, curY + 26, 40, 40, BG_CANVAS, PIXEL_OUTLINE, PIXEL_SHADOW, PIXEL_HILITE);
-            BufferedImage bombImg = atlas.forBombType(selected, animTick);
-            if (bombImg != null) {
-                g2.drawImage(bombImg, innerX + 14, curY + 28, 36, 36, null);
+            int slotW = (innerW - 24 - 12) / 3;
+            int slotY = curY + 26;
+            BombType[] types = {BombType.NORMAL, BombType.PUMPED, BombType.REMOTE};
+            String[] shortLabels = {"Normal", "Pumped", "Remote"};
+            for (int i = 0; i < 3; i++) {
+                final BombType bt = types[i];
+                int sx = innerX + 12 + i * (slotW + 6);
+                Rectangle slotRect = new Rectangle(sx, slotY, slotW, 60);
+                boolean isSel = (selected == bt);
+                boolean locked = (bt == BombType.REMOTE && !snapshot.remoteUnlocked());
+
+                int btnIdx = activeButtons.size();
+                activeButtons.add(new UiButton(slotRect, shortLabels[i], "", isSel,
+                    () -> engine.enqueueCommand(g -> g.selectBombType(bt))));
+                boolean hov = (btnIdx == hoverIndex);
+
+                Color fill = isSel
+                    ? new Color(0x95, 0xBD, 0x62, 65)
+                    : (hov ? GLASS_CARD_HOVER : new Color(0x13, 0x1A, 0x16, 170));
+                Color hi = isSel ? ACCENT_HILITE : (hov ? GLASS_RIM_HI : PIXEL_HILITE);
+                drawPixelBox(g2, sx, slotY, slotW, 60, fill, PIXEL_OUTLINE, hi, PIXEL_SHADOW);
+
+                BufferedImage bImg = atlas.forBombType(bt, animTick);
+                if (bImg != null) {
+                    if (locked) {
+                        g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.35f));
+                    }
+                    g2.drawImage(bImg, sx + (slotW - 30) / 2, slotY + 6, 30, 30, null);
+                    g2.setComposite(AlphaComposite.SrcOver);
+                }
+
+                g2.setFont(fontTiny);
+                g2.setColor(isSel ? ACCENT_HILITE : (locked ? TEXT_MUTED : TEXT_SECONDARY));
+                drawCenteredString(g2, shortLabels[i], sx, slotY + 38, slotW, 18);
             }
 
-            String bombName = switch (selected) {
-                case NORMAL -> "Normal";
-                case PUMPED -> "Pumped";
-                case REMOTE -> "Remote";
-            };
-            String bombSub = switch (selected) {
-                case NORMAL -> "Fuse 3.0s";
-                case PUMPED -> "4.5s / Batu R";
-                case REMOTE -> snapshot.remoteUnlocked() ? "Tekan Q" : "Terkunci";
-            };
-            g2.setFont(fontBodyBold);
-            g2.setColor(TEXT_PRIMARY);
-            g2.drawString(bombName, innerX + 62, curY + 43);
-            g2.setFont(fontTiny);
-            g2.setColor(selected == BombType.REMOTE && !snapshot.remoteUnlocked() ? SEMANTIC_WARN : TEXT_SECONDARY);
-            g2.drawString(bombSub, innerX + 62, curY + 60);
-
             // Boss Draco segmented pixel HP card
-            curY += 90;
-            drawPixelBox(g2, innerX, curY, innerW, 76, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            curY += 106;
+            drawGlassCard(g2, innerX, curY, innerW, 74, false);
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
             g2.drawString("Boss Draco", innerX + 12, curY + 18);
@@ -868,11 +1423,10 @@ public class SwingView implements GameView {
             fm = g2.getFontMetrics();
             g2.drawString(bossTag, innerX + innerW - 12 - fm.stringWidth(bossTag), curY + 18);
 
-            // 8 segmented pixel HP cells
             int maxHp = 8;
             int hp = Math.max(0, Math.min(maxHp, snapshot.bossHealth()));
             int barX = innerX + 12;
-            int barY = curY + 30;
+            int barY = curY + 28;
             int cellGap = 4;
             int cellW = (innerW - 24 - (maxHp - 1) * cellGap) / maxHp;
             int cellH = 16;
@@ -889,20 +1443,19 @@ public class SwingView implements GameView {
             }
             g2.setFont(fontTiny);
             g2.setColor(TEXT_SECONDARY);
-            g2.drawString(hp + " / " + maxHp + " HP", barX, curY + 64);
+            g2.drawString(hp + " / " + maxHp + " HP", barX, curY + 62);
 
-            // Compact Pixel Keycap Controls
-            curY += 90;
+            // Compact Controls
+            curY += 88;
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
-            g2.drawString("Kontrol", innerX, curY);
+            g2.drawString("Kontrol cepat", innerX, curY);
 
-            int kcY = curY + 14;
+            int kcY = curY + 12;
             drawMiniControl(g2, innerX, kcY, "WASD", "Gerak");
-            drawMiniControl(g2, innerX + 132, kcY, "B", "Bom");
-            drawMiniControl(g2, innerX, kcY + 28, "E", "Tipe");
-            drawMiniControl(g2, innerX + 132, kcY + 28, "Q", "Remote");
-            drawMiniControl(g2, innerX, kcY + 56, "P", "Pause");
+            drawMiniControl(g2, innerX + 138, kcY, "B", "Bom");
+            drawMiniControl(g2, innerX, kcY + 26, "E", "Tipe");
+            drawMiniControl(g2, innerX + 138, kcY + 26, "Q", "Remote");
         }
 
         private void drawStatCard(
@@ -915,7 +1468,7 @@ public class SwingView implements GameView {
             String value,
             Color valueColor
         ) {
-            drawPixelBox(g2, x, y, w, h, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            drawGlassCard(g2, x, y, w, h, false);
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
             g2.drawString(label, x + 12, y + 18);
@@ -925,17 +1478,18 @@ public class SwingView implements GameView {
             g2.drawString(value, x + 12, y + 48);
         }
 
-        // ==================== PIXEL OVERLAYS (PAUSED / WIN / LOSE) ====================
+        // ==================== OVERLAYS (PAUSED / WIN / LOSE) ====================
 
-        private void drawPausedOverlay(Graphics2D g2, GameSnapshot snapshot) {
-            g2.setColor(new Color(10, 14, 12, 195));
+        private void drawPausedOverlay(Graphics2D g2, GameSnapshot snapshot, float ease) {
+            int alpha = (int) (ease * 175);
+            g2.setColor(new Color(8, 13, 11, alpha));
             g2.fillRect(0, 0, getWidth(), getHeight());
 
-            int modalW = 384;
-            int modalH = 304;
+            int modalW = 392;
+            int modalH = 308;
             int mx = (getWidth() - modalW) / 2;
-            int my = (getHeight() - modalH) / 2;
-            drawPixelBox(g2, mx, my, modalW, modalH, BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            int my = (getHeight() - modalH) / 2 + (int) ((1f - ease) * 20);
+            drawGlassPanel(g2, mx, my, modalW, modalH, new Color(0x16, 0x22, 0x1C, 215));
 
             int pad = mx + 24;
             int btnW = modalW - 48;
@@ -948,23 +1502,28 @@ public class SwingView implements GameView {
             g2.drawString("Skor " + snapshot.score() + "  /  " + formatTime(snapshot.remainingSeconds()),
                 pad, my + 74);
 
-            addAndDrawPixelButton(g2, new Rectangle(pad, my + 100, btnW, 44),
+            addAndDrawPixelButton(g2, new Rectangle(pad, my + 102, btnW, 44),
                 "Lanjutkan", "P", true, () -> engine.enqueueCommand(Game::togglePause));
-            addAndDrawPixelButton(g2, new Rectangle(pad, my + 156, btnW, 44),
-                "Mulai ulang", "R", false, () -> engine.enqueueCommand(Game::restart));
-            addAndDrawPixelButton(g2, new Rectangle(pad, my + 212, btnW, 44),
-                "Menu utama", "M", false, engine::returnToMenu);
+            addAndDrawPixelButton(g2, new Rectangle(pad, my + 158, btnW, 44),
+                "Mulai ulang", "R", false,
+                () -> triggerStartWithLoading(() -> engine.enqueueCommand(Game::restart)));
+            addAndDrawPixelButton(g2, new Rectangle(pad, my + 214, btnW, 44),
+                "Menu utama", "M", false, () -> {
+                    showingHowToPlay.set(false);
+                    engine.returnToMenu();
+                });
         }
 
-        private void drawEndOverlay(Graphics2D g2, GameSnapshot snapshot, boolean isWin) {
-            g2.setColor(new Color(10, 14, 12, 205));
+        private void drawEndOverlay(Graphics2D g2, GameSnapshot snapshot, boolean isWin, float ease) {
+            int alpha = (int) (ease * 185);
+            g2.setColor(new Color(8, 13, 11, alpha));
             g2.fillRect(0, 0, getWidth(), getHeight());
 
-            int modalW = 432;
-            int modalH = 340;
+            int modalW = 436;
+            int modalH = 344;
             int mx = (getWidth() - modalW) / 2;
-            int my = (getHeight() - modalH) / 2;
-            drawPixelBox(g2, mx, my, modalW, modalH, BG_PANEL, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            int my = (getHeight() - modalH) / 2 + (int) ((1f - ease) * 20);
+            drawGlassPanel(g2, mx, my, modalW, modalH, new Color(0x16, 0x22, 0x1C, 220));
 
             int pad = mx + 24;
             int btnW = modalW - 48;
@@ -977,8 +1536,7 @@ public class SwingView implements GameView {
             g2.setColor(TEXT_PRIMARY);
             g2.drawString(isWin ? "VICTORY" : "GAME OVER", pad, my + 68);
 
-            // Final stats pixel box
-            drawPixelBox(g2, pad, my + 88, btnW, 68, BG_CARD, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            drawGlassCard(g2, pad, my + 88, btnW, 68, false);
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
             g2.drawString("Skor", pad + 16, my + 110);
@@ -991,22 +1549,112 @@ public class SwingView implements GameView {
             g2.drawString(String.valueOf(snapshot.lives()), pad + 156, my + 140);
             g2.drawString(formatTime(snapshot.remainingSeconds()), pad + 264, my + 140);
 
-            addAndDrawPixelButton(g2, new Rectangle(pad, my + 176, btnW, 44),
-                "Main lagi", "R", true, () -> engine.enqueueCommand(Game::restart));
-            addAndDrawPixelButton(g2, new Rectangle(pad, my + 232, btnW, 44),
-                "Menu utama", "M", false, engine::returnToMenu);
+            addAndDrawPixelButton(g2, new Rectangle(pad, my + 178, btnW, 44),
+                "Main lagi", "R", true,
+                () -> triggerStartWithLoading(() -> engine.enqueueCommand(Game::restart)));
+            addAndDrawPixelButton(g2, new Rectangle(pad, my + 234, btnW, 44),
+                "Menu utama", "M", false, () -> {
+                    showingHowToPlay.set(false);
+                    engine.returnToMenu();
+                });
 
             g2.setFont(fontTiny);
             g2.setColor(TEXT_MUTED);
-            g2.drawString("Tekan ESC untuk keluar", pad, my + 308);
+            g2.drawString("Tekan ESC untuk keluar", pad, my + 312);
         }
 
-        // ==================== PIXEL ART UI PRIMITIVES ====================
+        // ==================== TOOLTIP & PAGE TRANSITION ====================
+
+        private void drawActiveHoverTooltip(Graphics2D g2) {
+            if (mouseX < 0 || mouseY < 0) {
+                return;
+            }
+            for (HoverZone zone : hoverZones) {
+                if (zone.bounds().contains(mouseX, mouseY)) {
+                    g2.setFont(fontTiny);
+                    FontMetrics fm = g2.getFontMetrics();
+                    int tw = Math.max(fm.stringWidth(zone.title()), fm.stringWidth(zone.detail())) + 24;
+                    int th = 48;
+                    int tx = Math.min(getWidth() - tw - 12, mouseX + 14);
+                    int ty = Math.max(12, mouseY - th - 10);
+
+                    drawGlassPanel(g2, tx, ty, tw, th, new Color(0x11, 0x1A, 0x15, 225));
+                    g2.setFont(fontSmall);
+                    g2.setColor(ACCENT_HILITE);
+                    g2.drawString(zone.title(), tx + 12, ty + 19);
+                    g2.setFont(fontTiny);
+                    g2.setColor(TEXT_SECONDARY);
+                    g2.drawString(zone.detail(), tx + 12, ty + 37);
+                    break;
+                }
+            }
+        }
 
         /**
-         * Menggambar kotak bergaya 16-bit pixel art dengan sudut patah (notched corners)
-         * dan bevel highlight/shadow 2px tanpa anti-aliasing.
+         * Animasi tirai pixel (stepped pixel stripes wipe) saat transisi antar halaman utama.
          */
+        private void drawPixelCurtainTransition(Graphics2D g2, float progress) {
+            float eased = easeOutCubic(progress);
+            int stripes = 12;
+            int stripeH = (getHeight() + stripes - 1) / stripes;
+            g2.setColor(new Color(0x0D, 0x13, 0x10, (int) ((1f - eased) * 235)));
+            for (int i = 0; i < stripes; i++) {
+                float local = Math.max(0f, Math.min(1f, eased * 1.35f - (i * 0.03f)));
+                int coverW = (int) ((1f - local) * getWidth());
+                if (coverW > 0) {
+                    int sx = (i % 2 == 0) ? 0 : (getWidth() - coverW);
+                    g2.fillRect(sx, i * stripeH, coverW, stripeH);
+                }
+            }
+        }
+
+        // ==================== GLASSMORPHISM + PIXEL PRIMITIVES ====================
+
+        /**
+         * Panel Glassmorphism bergaya pixel: mengambil potongan background yang di-blur,
+         * melapisi tint kaca buram + kilau atas (specular sheen) + rim pixel bercahaya halus.
+         */
+        private void drawGlassPanel(Graphics2D g2, int x, int y, int w, int h, Color tint) {
+            // Soft outer elevation shadow
+            g2.setColor(new Color(0, 0, 0, 72));
+            g2.fillRect(x + 4, y + 6, w - 4, h - 2);
+
+            // Real blurred frosted backdrop inside the panel
+            backdrop.paintBlurredRegion(g2, x + 2, y + 2, w - 4, h - 4, getWidth(), getHeight());
+
+            // Translucent glass tint
+            g2.setColor(tint);
+            g2.fillRect(x + 2, y + 2, w - 4, h - 4);
+
+            // Top-to-bottom subtle frosted glass sheen
+            GradientPaint sheen = new GradientPaint(x, y, GLASS_SHEEN_TOP, x, y + h / 2, GLASS_SHEEN_BOT);
+            g2.setPaint(sheen);
+            g2.fillRect(x + 2, y + 2, w - 4, Math.max(8, h / 2));
+
+            // Pixel notched outline & luminous glass rim
+            g2.setColor(PIXEL_OUTLINE);
+            g2.fillRect(x + 2, y, w - 4, 2);
+            g2.fillRect(x + 2, y + h - 2, w - 4, 2);
+            g2.fillRect(x, y + 2, 2, h - 4);
+            g2.fillRect(x + w - 2, y + 2, 2, h - 4);
+
+            g2.setColor(GLASS_RIM_HI);
+            g2.fillRect(x + 4, y + 2, w - 8, 2);
+            g2.fillRect(x + 2, y + 4, 2, h - 8);
+
+            g2.setColor(GLASS_RIM_LO);
+            g2.fillRect(x + 4, y + h - 4, w - 8, 2);
+            g2.fillRect(x + w - 4, y + 4, 2, h - 8);
+        }
+
+        private void drawGlassCard(Graphics2D g2, int x, int y, int w, int h, boolean hovered) {
+            Color fill = hovered ? GLASS_CARD_HOVER : GLASS_CARD_TINT;
+            Color rimHi = hovered ? ACCENT_HILITE : GLASS_RIM_HI;
+            drawPixelBox(g2, x, y, w, h, fill, PIXEL_OUTLINE, rimHi, GLASS_RIM_LO);
+            g2.setColor(new Color(255, 255, 255, hovered ? 22 : 12));
+            g2.fillRect(x + 4, y + 4, w - 8, Math.max(4, h / 3));
+        }
+
         private void drawPixelBox(
             Graphics2D g2,
             int x,
@@ -1023,22 +1671,18 @@ public class SwingView implements GameView {
                 g2.fillRect(x, y, w, h);
                 return;
             }
-            // Outer notched silhouette (2px notch)
             g2.setColor(outline);
             g2.fillRect(x + 2, y, w - 4, h);
             g2.fillRect(x, y + 2, w, h - 4);
 
-            // Inner fill
             g2.setColor(fill);
             g2.fillRect(x + 2, y + 2, w - 4, h - 4);
 
-            // Top & left pixel bevel highlight
             if (hilite != null) {
                 g2.setColor(hilite);
                 g2.fillRect(x + 4, y + 2, w - 8, 2);
                 g2.fillRect(x + 2, y + 4, 2, h - 8);
             }
-            // Bottom & right pixel bevel shadow
             if (shadow != null) {
                 g2.setColor(shadow);
                 g2.fillRect(x + 4, y + h - 4, w - 8, 2);
@@ -1067,30 +1711,64 @@ public class SwingView implements GameView {
 
             Color fill = primary
                 ? (hovered ? ACCENT_HOVER : ACCENT)
-                : (hovered ? BG_CARD_HOVER : BG_CARD);
+                : (hovered ? GLASS_CARD_HOVER : GLASS_CARD_TINT);
             Color hi = primary
                 ? ACCENT_HILITE
-                : (hovered ? PIXEL_BORDER_ACCENT : PIXEL_HILITE);
+                : (hovered ? ACCENT_HILITE : GLASS_RIM_HI);
             Color sh = primary ? ACCENT_SHADOW : PIXEL_SHADOW;
             Color fg = primary ? ACCENT_INK : TEXT_PRIMARY;
 
-            // Drop pixel shadow under button when unpressed
             if (!pressed) {
-                g2.setColor(PIXEL_OUTLINE);
-                g2.fillRect(bx + 2, by + bh, bw - 4, 2);
+                g2.setColor(new Color(0, 0, 0, 110));
+                g2.fillRect(bx + 2, by + bh, bw - 4, 3);
             }
 
             drawPixelBox(g2, bx, by, bw, bh, fill, PIXEL_OUTLINE, hi, sh);
+
+            // Subtle top glass sheen on button
+            g2.setColor(new Color(255, 255, 255, primary ? 30 : (hovered ? 26 : 14)));
+            g2.fillRect(bx + 4, by + 4, bw - 8, bh / 3);
+
+            // Animated pixel arrow '>' when hovered
+            int textStartX = bx + 16;
+            if (hovered) {
+                int arrowNudge = ((animTick / 6) % 2 == 0) ? 0 : 2;
+                g2.setFont(fontBodyBold);
+                g2.setColor(primary ? ACCENT_INK : ACCENT_HILITE);
+                FontMetrics fmA = g2.getFontMetrics();
+                int ay = by + (bh + fmA.getAscent() - fmA.getDescent()) / 2;
+                g2.drawString(">", bx + 12 + arrowNudge, ay);
+                textStartX = bx + 28;
+            }
 
             g2.setFont(fontBodyBold);
             g2.setColor(fg);
             FontMetrics fm = g2.getFontMetrics();
             int textY = by + (bh + fm.getAscent() - fm.getDescent()) / 2;
-            g2.drawString(label, bx + 16, textY);
+            g2.drawString(label, textStartX, textY);
 
             if (keycap != null && !keycap.isEmpty()) {
                 drawPixelKeycap(g2, bx + bw - 14, by + bh / 2, keycap, primary);
             }
+        }
+
+        private void addAndDrawCompactButton(
+            Graphics2D g2,
+            Rectangle bounds,
+            String label,
+            boolean primary,
+            Runnable action
+        ) {
+            int idx = activeButtons.size();
+            activeButtons.add(new UiButton(bounds, label, "", primary, action));
+            boolean hovered = (idx == hoverIndex);
+            Color fill = hovered ? GLASS_CARD_HOVER : BG_KEYCAP;
+            Color hi = hovered ? ACCENT_HILITE : GLASS_RIM_HI;
+            drawPixelBox(g2, bounds.x, bounds.y, bounds.width, bounds.height,
+                fill, PIXEL_OUTLINE, hi, PIXEL_SHADOW);
+            g2.setFont(fontKeycap);
+            g2.setColor(hovered ? ACCENT_HILITE : TEXT_PRIMARY);
+            drawCenteredString(g2, label, bounds.x, bounds.y, bounds.width, bounds.height);
         }
 
         private void drawPixelKeycap(Graphics2D g2, int rightEdgeX, int centerY, String text, boolean onAccent) {
@@ -1102,7 +1780,7 @@ public class SwingView implements GameView {
             int ky = centerY - kh / 2;
 
             Color fill = onAccent ? new Color(0x76, 0x9C, 0x4A) : BG_KEYCAP;
-            Color hi = onAccent ? ACCENT_HILITE : PIXEL_HILITE;
+            Color hi = onAccent ? ACCENT_HILITE : GLASS_RIM_HI;
             Color sh = onAccent ? ACCENT_SHADOW : PIXEL_SHADOW;
 
             drawPixelBox(g2, kx, ky, kw, kh, fill, PIXEL_OUTLINE, hi, sh);
@@ -1115,18 +1793,18 @@ public class SwingView implements GameView {
         private void drawControlRow(Graphics2D g2, int x, int y, String keyText, String desc) {
             g2.setFont(fontKeycap);
             FontMetrics fm = g2.getFontMetrics();
-            int kw = Math.max(30, fm.stringWidth(keyText) + 12);
-            int kh = 22;
+            int kw = Math.max(36, fm.stringWidth(keyText) + 14);
+            int kh = 24;
             int ky = y - 16;
 
-            drawPixelBox(g2, x, ky, kw, kh, BG_KEYCAP, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            drawPixelBox(g2, x, ky, kw, kh, BG_KEYCAP, PIXEL_OUTLINE, GLASS_RIM_HI, PIXEL_SHADOW);
             g2.setColor(TEXT_PRIMARY);
             int ty = ky + (kh + fm.getAscent() - fm.getDescent()) / 2;
             g2.drawString(keyText, x + (kw - fm.stringWidth(keyText)) / 2, ty);
 
             g2.setFont(fontTiny);
             g2.setColor(TEXT_SECONDARY);
-            g2.drawString(desc, x + 92, y - 2);
+            g2.drawString(desc, x + 150, y - 1);
         }
 
         private void drawMiniControl(Graphics2D g2, int x, int y, String keyText, String desc) {
@@ -1135,7 +1813,7 @@ public class SwingView implements GameView {
             int kw = Math.max(24, fm.stringWidth(keyText) + 10);
             int kh = 20;
 
-            drawPixelBox(g2, x, y, kw, kh, BG_KEYCAP, PIXEL_OUTLINE, PIXEL_HILITE, PIXEL_SHADOW);
+            drawPixelBox(g2, x, y, kw, kh, BG_KEYCAP, PIXEL_OUTLINE, GLASS_RIM_HI, PIXEL_SHADOW);
             g2.setColor(TEXT_PRIMARY);
             int ty = y + (kh + fm.getAscent() - fm.getDescent()) / 2;
             g2.drawString(keyText, x + (kw - fm.stringWidth(keyText)) / 2, ty);
