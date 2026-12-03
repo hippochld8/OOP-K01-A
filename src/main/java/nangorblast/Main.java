@@ -2,9 +2,7 @@ package nangorblast;
 
 import com.googlecode.lanterna.input.KeyStroke;
 import com.googlecode.lanterna.input.KeyType;
-import nangorblast.contract.BossDefeated;
 import nangorblast.contract.Direction;
-import nangorblast.contract.EnemyDefeated;
 import nangorblast.contract.EventBus;
 import nangorblast.contract.Game;
 import nangorblast.contract.GameState;
@@ -42,9 +40,7 @@ public class Main {
 
         GameView view = useGui ? new SwingView(engine, running) : new CliView();
 
-        // Listener sementara, nunggu implement faisal
-        eventBus.subscribe(EnemyDefeated.class, e -> engine.addScore(e.scoreValue()));
-        eventBus.subscribe(BossDefeated.class, e -> engine.addScore(e.scoreValue()));
+        // [M3] Listener skor sekarang didaftarkan oleh kelas Score (dibuat di dalam GameEngine).
 
         try {
             view.init();

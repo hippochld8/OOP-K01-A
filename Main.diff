@@ -1,0 +1,23 @@
+--- repo_extract/OOP-K01-A-main/src/main/java/nangorblast/Main.java	2026-12-02 22:02:12.000000000 +0700
++++ work/src/main/java/nangorblast/Main.java	2026-12-03 11:56:00.661946941 +0700
+@@ -2,9 +2,7 @@
+ 
+ import com.googlecode.lanterna.input.KeyStroke;
+ import com.googlecode.lanterna.input.KeyType;
+-import nangorblast.contract.BossDefeated;
+ import nangorblast.contract.Direction;
+-import nangorblast.contract.EnemyDefeated;
+ import nangorblast.contract.EventBus;
+ import nangorblast.contract.Game;
+ import nangorblast.contract.GameState;
+@@ -42,9 +40,7 @@
+ 
+         GameView view = useGui ? new SwingView(engine, running) : new CliView();
+ 
+-        // Listener sementara, nunggu implement faisal
+-        eventBus.subscribe(EnemyDefeated.class, e -> engine.addScore(e.scoreValue()));
+-        eventBus.subscribe(BossDefeated.class, e -> engine.addScore(e.scoreValue()));
++        // [M3] Listener skor sekarang didaftarkan oleh kelas Score (dibuat di dalam GameEngine).
+ 
+         try {
+             view.init();

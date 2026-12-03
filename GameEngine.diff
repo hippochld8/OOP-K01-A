@@ -1,0 +1,339 @@
+--- repo_extract/OOP-K01-A-main/src/main/java/nangorblast/core/GameEngine.java	2026-12-02 22:02:12.000000000 +0700
++++ work/src/main/java/nangorblast/core/GameEngine.java	2026-12-03 11:55:55.861298582 +0700
+@@ -1,6 +1,10 @@
+ package nangorblast.core;
+ 
+ import nangorblast.contract.Block;
++import nangorblast.contract.BossDefeated;
++import nangorblast.contract.DamageSource;
++import nangorblast.contract.DamageType;
++import nangorblast.contract.EnemyDefeated;
+ import nangorblast.contract.BombType;
+ import nangorblast.contract.Command;
+ import nangorblast.contract.Direction;
+@@ -13,6 +17,10 @@
+ import nangorblast.contract.Win;
+ import nangorblast.map.GreenGardenMap;
+ import nangorblast.map.MapLoader;
++import nangorblast.player.Player;          // [M3]
++import nangorblast.powerup.PowerUp;         // [M3]
++import nangorblast.powerup.RandomPowerUpSpawner; // [M3]
++import nangorblast.score.Score;            // [M3]
+ import org.slf4j.Logger;
+ import org.slf4j.LoggerFactory;
+ 
+@@ -21,6 +29,7 @@
+ import java.util.HashSet;
+ import java.util.Iterator;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Queue;
+ import java.util.Set;
+ import java.util.concurrent.ConcurrentLinkedQueue;
+@@ -31,9 +40,6 @@
+ 
+     public static final int MAP_WIDTH = 14;
+     public static final int MAP_HEIGHT = 10;
+-    private static final int INITIAL_LIVES = 3;
+-    private static final int INITIAL_BOMB_CAPACITY = 1;
+-    private static final int INITIAL_BLAST_RANGE = 1;
+     private static final double INITIAL_TIMER_SECONDS = 300.0;
+     private static final Path DEFAULT_MAP_PATH = MapLoader.DEFAULT_GREEN_GARDEN_PATH;
+ 
+@@ -47,12 +53,10 @@
+     private GreenGardenMap greenGardenMap;
+     private ValidatedMapData validatedMap;
+ 
+-    private Position playerPos;
+-    private int lives;
+-    private int bombCapacity;
+-    private int blastRange;
++    // [M3] Data player (nyawa, kapasitas, jangkauan, speed, remote) sekarang ada di kelas Player.
++    private Player player;
++    private RandomPowerUpSpawner powerUpSpawner; // [M3]
+     private BombType selectedBombType;
+-    private boolean remoteUnlocked;
+ 
+     private final List<Position> enemyPositions = new ArrayList<>();
+     private Position bossPos;
+@@ -64,7 +68,7 @@
+     private final List<ActiveExplosion> explosions = new ArrayList<>();
+     private final Set<Position> warningTiles = new HashSet<>();
+ 
+-    private int score;
++    private final Score score; // [M3] skor dihitung oleh Score lewat EventBus (Observer)
+     private double timer;
+     private GameState gameState;
+     private List<String> statusMessages = List.of();
+@@ -75,6 +79,7 @@
+         this.eventBus = eventBus;
+         this.currentMap = new InternalGameMap();
+         this.gameState = GameState.MENU;
++        this.score = new Score(eventBus); // [M3] dibuat sekali, supaya listener tidak terdaftar dua kali
+     }
+ 
+     /**
+@@ -152,13 +157,15 @@
+     }
+ 
+     private void initializeEntitiesFromValidatedMap() {
++        // [M3] Spawner baru tiap map dimuat/restart; DestructibleBlock memanggilnya saat hancur (F06.3).
++        this.powerUpSpawner = new RandomPowerUpSpawner(validatedMap.destructiblePositions());
+         if (this.greenGardenMap == null) {
+-            this.greenGardenMap = new GreenGardenMap(validatedMap);
++            this.greenGardenMap = new GreenGardenMap(validatedMap, powerUpSpawner);
+         } else {
+-            this.greenGardenMap.reset(validatedMap, null);
++            this.greenGardenMap.reset(validatedMap, powerUpSpawner);
+         }
+ 
+-        this.playerPos = validatedMap.playerSpawn();
++        this.player = new Player(validatedMap.playerSpawn()); // [M3] nyawa 3, kapasitas 1, jangkauan 1
+         this.enemyPositions.clear();
+         this.enemyPositions.addAll(validatedMap.enemySpawns());
+         this.bossPos = validatedMap.bossSpawn();
+@@ -168,21 +175,15 @@
+         this.explosions.clear();
+         this.warningTiles.clear();
+ 
+-        this.lives = INITIAL_LIVES;
+-        this.bombCapacity = INITIAL_BOMB_CAPACITY;
+-        this.blastRange = INITIAL_BLAST_RANGE;
+         BombType[] types = BombType.values();
+         this.selectedBombType = types.length > 0 ? types[0] : null;
+-        this.remoteUnlocked = false;
+ 
+         this.bossHealth = 8; 
+         this.bossVulnerable = false;
+-        this.score = 0;
++        this.score.reset(); // [M3] F08.1: skor kembali 0 saat restart
+         this.timer = INITIAL_TIMER_SECONDS;
+ 
+-        // TODO INTEGRASI:
+-        // - Inisialisasi RandomPowerUpSpawner(validatedMap.destructiblePositions()) dari Faisal
+-        // - Inisialisasi Player, NormalEnemy (5), Draco, BombManager, dan Score baru
++        // TODO INTEGRASI (sisa): NormalEnemy (5), Draco, BombManager
+     }
+ 
+     /**
+@@ -209,9 +210,18 @@
+                 return;
+             }
+ 
++            player.tick(deltaTime); // [M3] timer kebal & jeda jalan
++
+             // 2. Update fuse bomb & durasi ledakan 
+             updateBombsAndExplosions(deltaTime);
+ 
++            // [M3] Player yang berdiri di api kehilangan nyawa; nyawa 0 = LOSE (F01.2.2)
++            applyExplosionDamageToPlayer();
++            if (player.isDead()) {
++                triggerLose("Nyawa habis! Misi gagal.");
++                return;
++            }
++
+             // 3. Cek kondisi akhir permainan 
+             checkWinCondition();
+         } finally {
+@@ -226,9 +236,16 @@
+             if (gameState != GameState.PLAYING || direction == null) {
+                 return;
+             }
+-            Position next = playerPos.move(direction);
++            // [M3] Gerak lewat Player: menghadap dulu, lalu jalan kalau jeda (speed) sudah habis
++            player.face(direction);
++            if (!player.canMove()) {
++                return;
++            }
++            Position next = player.getPosition().move(direction);
+             if (currentMap.isWalkable(next)) {
+-                this.playerPos = next;
++                player.moveTo(next);
++                pickUpPowerUp();
++                applyExplosionDamageToPlayer();
+                 checkWinCondition();
+             }
+         } finally {
+@@ -243,7 +260,8 @@
+             if (gameState != GameState.PLAYING) {
+                 return;
+             }
+-            if (bombs.size() >= bombCapacity) {
++            Position playerPos = player.getPosition(); // [M3]
++            if (!player.canPlaceBomb()) { // [M3] F01.2.5: activeBombs < bombCapacity
+                 this.statusMessages = List.of("Kapasitas bomb aktif sudah penuh!");
+                 return;
+             }
+@@ -255,14 +273,16 @@
+             boolean isPumped = selectedBombType != null && selectedBombType.name().equals("PUMPED");
+             boolean isRemote = selectedBombType != null && selectedBombType.name().equals("REMOTE");
+ 
+-            if (isRemote && !remoteUnlocked) {
++            if (isRemote && !player.isRemoteUnlocked()) { // [M3]
+                 this.statusMessages = List.of("Remote Bomb belum terbuka! Cari Power-Up 'r'.");
+                 return;
+             }
+ 
+             double fuse = isPumped ? 4.5 : (isRemote ? Double.POSITIVE_INFINITY : 3.0);
++            int blastRange = player.getBlastRange(); // [M3]
+             int range = isPumped ? Math.min(7, blastRange + 2) : blastRange;
+             bombs.add(new ActiveBomb(playerPos, selectedBombType, fuse, range, isRemote));
++            player.onBombPlaced(); // [M3]
+             logger.debug("Bomb dipasang di {} tipe {}", playerPos, selectedBombType);
+         } finally {
+             stateLock.unlock();
+@@ -297,6 +317,10 @@
+                 }
+             }
+             BombType next = types[(currentIdx + 1) % types.length];
++            // [M3] Lewati REMOTE kalau belum dapat Power-Up Remote Detonator
++            if (next == BombType.REMOTE && !player.isRemoteUnlocked()) {
++                next = types[(currentIdx + 2) % types.length];
++            }
+             selectBombType(next);
+         } finally {
+             stateLock.unlock();
+@@ -362,15 +386,6 @@
+         return currentMap;
+     }
+ 
+-    public void addScore(int delta) {
+-        stateLock.lock();
+-        try {
+-            this.score += delta;
+-        } finally {
+-            stateLock.unlock();
+-        }
+-    }
+-
+     public GameSnapshot createSnapshot() {
+         stateLock.lock();
+         try {
+@@ -386,6 +401,13 @@
+                 }
+             }
+ 
++            // [M3] Gambar Power-Up yang ada di lantai (+, f, s, r, h)
++            if (powerUpSpawner != null) {
++                for (Map.Entry<Position, PowerUp> item : powerUpSpawner.getPowerUpsOnGround().entrySet()) {
++                    Position p = item.getKey();
++                    renderGrid[p.y()][p.x()] = item.getValue().symbol();
++                }
++            }
+             if (exitPos != null) {
+                 renderGrid[exitPos.y()][exitPos.x()] = 'X';
+             }
+@@ -408,8 +430,9 @@
+                     renderGrid[p.y()][p.x()] = '*';
+                 }
+             }
+-            if (playerPos != null) {
+-                renderGrid[playerPos.y()][playerPos.x()] = 'P';
++            if (player != null) { // [M3]
++                Position pp = player.getPosition();
++                renderGrid[pp.y()][pp.x()] = 'P';
+             }
+ 
+             return new GameSnapshot(
+@@ -417,11 +440,11 @@
+                 MAP_WIDTH,
+                 MAP_HEIGHT,
+                 renderGrid,
+-                lives,
+-                score,
++                player != null ? player.getLives() : Player.START_LIVES, // [M3]
++                score.getTotal(), // [M3]
+                 (int) Math.ceil(timer),
+                 selectedBombType,
+-                remoteUnlocked,
++                player != null && player.isRemoteUnlocked(), // [M3]
+                 bossHealth,
+                 bossVulnerable,
+                 Set.copyOf(warningTiles),
+@@ -481,7 +504,9 @@
+             }
+         }
+ 
+-        explosions.add(new ActiveExplosion(affected, 0.5));
++        player.onBombExploded(); // [M3] slot bomb kembali (F01.2.5)
++        // [M3] tiap ledakan punya activationId sendiri, supaya player hanya kena sekali per ledakan
++        explosions.add(new ActiveExplosion(affected, 0.5, DamageSource.nextActivationId(), bomb.type));
+ 
+         // Cek dampak ledakan terhadap Normal Enemy dan Boss
+         Iterator<Position> enemyIt = enemyPositions.iterator();
+@@ -489,7 +514,9 @@
+             Position enemy = enemyIt.next();
+             if (affected.contains(enemy)) {
+                 enemyIt.remove();
+-                score += 100;
++                // [M3] Tidak menambah skor langsung: kirim event, Score yang menambah (Observer).
++                // Nanti saat NormalEnemy asli (M5) dipakai, event ini dikirim oleh Enemy sendiri.
++                eventBus.publish(new EnemyDefeated(100));
+             }
+         }
+ 
+@@ -497,7 +524,7 @@
+             int dmg = isPumped ? 2 : 1;
+             bossHealth = Math.max(0, bossHealth - dmg);
+             if (bossHealth == 0) {
+-                score += 500;
++                eventBus.publish(new BossDefeated(500)); // [M3] lihat catatan EnemyDefeated di atas
+                 statusMessages = List.of("Boss Draco dikalahkan! Segera menuju Exit (X).");
+             }
+         }
+@@ -508,14 +535,34 @@
+             return;
+         }
+         boolean allEnemiesDefeated = enemyPositions.isEmpty() && bossHealth <= 0;
+-        if (allEnemiesDefeated && playerPos != null && playerPos.equals(exitPos)) {
++        if (allEnemiesDefeated && player != null && player.getPosition().equals(exitPos)) {
+             int secondsLeft = (int) Math.floor(timer);
+-            int bonus = (lives * 100) + (secondsLeft * 10);
+-            score += bonus;
++            int lives = player.getLives();
+             gameState = GameState.WIN;
+-            statusMessages = List.of("WIN! Bonus nyawa & waktu: +" + bonus);
++            // [M3] Bonus ditambahkan oleh Score saat menerima event Win (tidak dihitung dua kali di sini)
++            statusMessages = List.of("WIN! Bonus nyawa & waktu: +" + Score.winBonus(lives, secondsLeft));
+             eventBus.publish(new Win(lives, secondsLeft));
+-            logger.info("Permainan dimenangkan (WIN)! Skor akhir: {}", score);
++            logger.info("Permainan dimenangkan (WIN)! Skor akhir: {}", score.getTotal());
++        }
++    }
++
++    /** [M3] Ambil Power-Up di petak player, lalu terapkan efeknya (polymorphism: applyTo). */
++    private void pickUpPowerUp() {
++        PowerUp item = powerUpSpawner.pickUpAt(player.getPosition());
++        if (item != null) {
++            item.applyTo(player);
++            statusMessages = List.of("Dapat Power-Up '" + item.symbol() + "'!");
++            logger.info("Player mengambil Power-Up {}", item.getClass().getSimpleName());
++        }
++    }
++
++    /** [M3] Kalau player berdiri di petak api yang masih menyala, player menerima damage. */
++    private void applyExplosionDamageToPlayer() {
++        Position pp = player.getPosition();
++        for (ActiveExplosion exp : explosions) {
++            if (exp.tiles.contains(pp)) {
++                player.takeDamage(new DamageSource(DamageType.BOMB, exp.bombType, exp.activationId));
++            }
+         }
+     }
+ 
+@@ -570,10 +617,14 @@
+     private static class ActiveExplosion {
+         final Set<Position> tiles;
+         double duration;
++        final long activationId;  // [M3]
++        final BombType bombType;  // [M3]
+ 
+-        ActiveExplosion(Set<Position> tiles, double duration) {
++        ActiveExplosion(Set<Position> tiles, double duration, long activationId, BombType bombType) {
+             this.tiles = tiles;
+             this.duration = duration;
++            this.activationId = activationId;
++            this.bombType = bombType;
+         }
+     }
+ }
