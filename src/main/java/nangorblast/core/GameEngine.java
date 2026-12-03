@@ -2,7 +2,11 @@ package nangorblast.core;
 
 import nangorblast.contract.Block;
 import nangorblast.contract.BombType;
+import nangorblast.boss.Boss;
+import nangorblast.boss.Draco;
 import nangorblast.contract.Command;
+import nangorblast.contract.DamageSource;
+import nangorblast.contract.DamageType;
 import nangorblast.contract.Direction;
 import nangorblast.contract.EventBus;
 import nangorblast.contract.Game;
@@ -11,8 +15,11 @@ import nangorblast.contract.GameSnapshot;
 import nangorblast.contract.GameState;
 import nangorblast.contract.Position;
 import nangorblast.contract.Win;
+import nangorblast.enemy.NormalEnemy;
 import nangorblast.map.GreenGardenMap;
 import nangorblast.map.MapLoader;
+import nangorblast.world.GameMapWorldView;
+import nangorblast.world.WorldView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -35,6 +43,10 @@ public class GameEngine implements Game {
     private static final int INITIAL_BOMB_CAPACITY = 1;
     private static final int INITIAL_BLAST_RANGE = 1;
     private static final double INITIAL_TIMER_SECONDS = 300.0;
+    /** Jeda kebal Player setelah kehilangan nyawa (asumsi F05, spesifikasi tidak eksplisit). */
+    private static final double PLAYER_INVULNERABLE_SECONDS = 2.0;
+    /** Panjang maksimum jalur patrol Normal Enemy (jumlah tile selain tile spawn). */
+    private static final int PATROL_ROUTE_LENGTH = 4;
     private static final Path DEFAULT_MAP_PATH = MapLoader.DEFAULT_GREEN_GARDEN_PATH;
 
     private final MapLoader mapLoader;
@@ -54,15 +66,16 @@ public class GameEngine implements Game {
     private BombType selectedBombType;
     private boolean remoteUnlocked;
 
-    private final List<Position> enemyPositions = new ArrayList<>();
-    private Position bossPos;
-    private int bossHealth;
-    private boolean bossVulnerable;
+    // F05: musuh asli (Normal Enemy x5 dan Boss Draco), dibuat ulang tiap start/restart
+    private final List<NormalEnemy> enemies = new ArrayList<>();
+    private Draco boss;
+    private final WorldView worldView;
+    private double playerInvulnerableLeft;
+    private long lastBossHitActivationId;
     private Position exitPos;
 
     private final List<ActiveBomb> bombs = new ArrayList<>();
     private final List<ActiveExplosion> explosions = new ArrayList<>();
-    private final Set<Position> warningTiles = new HashSet<>();
 
     private int score;
     private double timer;
@@ -74,6 +87,7 @@ public class GameEngine implements Game {
         this.mapValidator = new MapValidator();
         this.eventBus = eventBus;
         this.currentMap = new InternalGameMap();
+        this.worldView = new GameMapWorldView(currentMap, MAP_WIDTH, MAP_HEIGHT, () -> Optional.ofNullable(playerPos));
         this.gameState = GameState.MENU;
     }
 
@@ -159,14 +173,13 @@ public class GameEngine implements Game {
         }
 
         this.playerPos = validatedMap.playerSpawn();
-        this.enemyPositions.clear();
-        this.enemyPositions.addAll(validatedMap.enemySpawns());
-        this.bossPos = validatedMap.bossSpawn();
         this.exitPos = validatedMap.exitPosition();
 
         this.bombs.clear();
         this.explosions.clear();
-        this.warningTiles.clear();
+        spawnEnemies();
+        this.playerInvulnerableLeft = 0;
+        this.lastBossHitActivationId = 0;
 
         this.lives = INITIAL_LIVES;
         this.bombCapacity = INITIAL_BOMB_CAPACITY;
@@ -175,14 +188,51 @@ public class GameEngine implements Game {
         this.selectedBombType = types.length > 0 ? types[0] : null;
         this.remoteUnlocked = false;
 
-        this.bossHealth = 8; 
-        this.bossVulnerable = false;
         this.score = 0;
         this.timer = INITIAL_TIMER_SECONDS;
 
-        // TODO INTEGRASI:
+        // TODO INTEGRASI (tersisa):
         // - Inisialisasi RandomPowerUpSpawner(validatedMap.destructiblePositions()) dari Faisal
-        // - Inisialisasi Player, NormalEnemy (5), Draco, BombManager, dan Score baru
+        // - Inisialisasi Player dan BombManager milik anggota lain
+    }
+
+    /**
+     * F05: membuat 5 Normal Enemy dan Boss Draco dari spawn point map.
+     * Asumsi: enemy bernomor genap = Patrol Enemy, bernomor ganjil = Chase Enemy.
+     * Skor musuh tidak ditambah di sini; Score diperbarui lewat event EnemyDefeated/BossDefeated (Main).
+     */
+    private void spawnEnemies() {
+        enemies.clear();
+        List<Position> spawns = validatedMap.enemySpawns();
+        for (int i = 0; i < spawns.size(); i++) {
+            List<Position> route = buildPatrolRoute(spawns.get(i));
+            enemies.add(i % 2 == 0 ? NormalEnemy.patrol(route, eventBus) : NormalEnemy.chaser(route, eventBus));
+        }
+        this.boss = new Draco(validatedMap.bossSpawn(), eventBus);
+    }
+
+    /**
+     * Jalur patrol lurus dari spawn: pilih arah dengan tile berurutan terpanjang yang bisa dilalui
+     * (maksimum PATROL_ROUTE_LENGTH tile). Jika terkurung, jalur hanya berisi tile spawn.
+     */
+    private List<Position> buildPatrolRoute(Position spawn) {
+        List<Position> best = List.of(spawn);
+        for (Direction dir : Direction.values()) {
+            List<Position> route = new ArrayList<>();
+            route.add(spawn);
+            Position cur = spawn;
+            for (int i = 0; i < PATROL_ROUTE_LENGTH; i++) {
+                cur = cur.move(dir);
+                if (!worldView.isWalkable(cur)) {
+                    break;
+                }
+                route.add(cur);
+            }
+            if (route.size() > best.size()) {
+                best = route;
+            }
+        }
+        return best;
     }
 
     /**
@@ -212,7 +262,13 @@ public class GameEngine implements Game {
             // 2. Update fuse bomb & durasi ledakan 
             updateBombsAndExplosions(deltaTime);
 
-            // 3. Cek kondisi akhir permainan 
+            // 2b. F05: gerakkan Normal Enemy dan Boss Draco, lalu cek damage ke Player
+            updateEnemies(deltaTime);
+            if (gameState != GameState.PLAYING) {
+                return;
+            }
+
+            // 3. Cek kondisi akhir permainan
             checkWinCondition();
         } finally {
             stateLock.unlock();
@@ -389,11 +445,15 @@ public class GameEngine implements Game {
             if (exitPos != null) {
                 renderGrid[exitPos.y()][exitPos.x()] = 'X';
             }
-            for (Position enemy : enemyPositions) {
-                renderGrid[enemy.y()][enemy.x()] = 'E';
+            for (NormalEnemy enemy : enemies) {
+                if (enemy.isActive()) {
+                    Position p = enemy.getPosition();
+                    renderGrid[p.y()][p.x()] = 'E';
+                }
             }
-            if (bossPos != null && bossHealth > 0) {
-                renderGrid[bossPos.y()][bossPos.x()] = 'B';
+            if (boss != null && boss.isActive()) {
+                Position p = boss.getPosition();
+                renderGrid[p.y()][p.x()] = 'B';
             }
             for (ActiveBomb bomb : bombs) {
                 char bombChar = switch (bomb.type != null ? bomb.type : BombType.NORMAL) {
@@ -422,9 +482,9 @@ public class GameEngine implements Game {
                 (int) Math.ceil(timer),
                 selectedBombType,
                 remoteUnlocked,
-                bossHealth,
-                bossVulnerable,
-                Set.copyOf(warningTiles),
+                boss == null ? 0 : boss.getHealth(),
+                boss != null && boss.isVulnerable(),
+                boss == null ? Set.of() : Set.copyOf(boss.getWarningTiles()),
                 List.copyOf(statusMessages)
             );
         } finally {
@@ -462,7 +522,6 @@ public class GameEngine implements Game {
     private void detonateBomb(ActiveBomb bomb) {
         Set<Position> affected = new HashSet<>();
         affected.add(bomb.pos);
-        boolean isPumped = bomb.type != null && bomb.type.name().equals("PUMPED");
 
         for (Direction dir : Direction.values()) {
             Position curr = bomb.pos;
@@ -483,31 +542,83 @@ public class GameEngine implements Game {
 
         explosions.add(new ActiveExplosion(affected, 0.5));
 
-        // Cek dampak ledakan terhadap Normal Enemy dan Boss
-        Iterator<Position> enemyIt = enemyPositions.iterator();
-        while (enemyIt.hasNext()) {
-            Position enemy = enemyIt.next();
-            if (affected.contains(enemy)) {
-                enemyIt.remove();
-                score += 100;
+        // Dampak ledakan terhadap Normal Enemy dan Boss (F05). Satu ledakan = satu activationId,
+        // jadi musuh yang berdiri di api tidak dilukai berulang. Pumped = 2 damage, lainnya 1
+        // (dihitung di Enemy). Skor lewat event EnemyDefeated/BossDefeated, bukan ditambah di sini.
+        BombType effectiveType = bomb.type != null ? bomb.type : BombType.NORMAL;
+        DamageSource source = new DamageSource(DamageType.BOMB, effectiveType, DamageSource.nextActivationId());
+        for (NormalEnemy enemy : enemies) {
+            if (enemy.isActive() && affected.contains(enemy.getPosition())) {
+                enemy.takeDamage(source);
             }
         }
-
-        if (bossPos != null && bossHealth > 0 && affected.contains(bossPos)) {
-            int dmg = isPumped ? 2 : 1;
-            bossHealth = Math.max(0, bossHealth - dmg);
-            if (bossHealth == 0) {
-                score += 500;
+        if (boss != null && boss.isActive() && affected.contains(boss.getPosition())) {
+            boss.takeDamage(source); // diabaikan oleh Boss bila sedang tidak rentan
+            if (!boss.isActive()) {
                 statusMessages = List.of("Boss Draco dikalahkan! Segera menuju Exit (X).");
             }
         }
+    }
+
+    /** F05: update semua musuh lalu terapkan damage musuh/boss ke Player. */
+    private void updateEnemies(double deltaTime) {
+        for (NormalEnemy enemy : enemies) {
+            enemy.update(deltaTime, worldView);
+        }
+        if (boss != null) {
+            boss.update(deltaTime, worldView);
+        }
+        if (playerInvulnerableLeft > 0) {
+            playerInvulnerableLeft = Math.max(0, playerInvulnerableLeft - deltaTime);
+        }
+        applyEnemyDamageToPlayer();
+    }
+
+    private void applyEnemyDamageToPlayer() {
+        if (playerPos == null) {
+            return;
+        }
+        if (boss != null && boss.isActive() && boss.isDangerous(playerPos)) {
+            boolean attackTile = boss.getState() == Boss.State.ACTIVE && boss.getDangerTiles().contains(playerPos);
+            if (attackTile) {
+                // tepat 1 nyawa per aktivasi serangan boss
+                long id = boss.getActivationId();
+                if (id != lastBossHitActivationId && hurtPlayer("Terkena serangan Boss Draco!")) {
+                    lastBossHitActivationId = id;
+                }
+                return;
+            }
+            if (hurtPlayer("Bersentuhan dengan Boss Draco!")) {
+                return;
+            }
+        }
+        for (NormalEnemy enemy : enemies) {
+            if (enemy.isActive() && enemy.getPosition().equals(playerPos) && hurtPlayer("Menabrak musuh!")) {
+                return;
+            }
+        }
+    }
+
+    /** Mengurangi 1 nyawa Player kecuali sedang kebal. Mengembalikan true bila nyawa benar-benar berkurang. */
+    private boolean hurtPlayer(String message) {
+        if (gameState != GameState.PLAYING || playerInvulnerableLeft > 0) {
+            return false;
+        }
+        lives = Math.max(0, lives - 1);
+        playerInvulnerableLeft = PLAYER_INVULNERABLE_SECONDS;
+        statusMessages = List.of(message + " Nyawa tersisa: " + lives);
+        if (lives == 0) {
+            triggerLose("Nyawa habis! Misi gagal.");
+        }
+        return true;
     }
 
     private void checkWinCondition() {
         if (gameState != GameState.PLAYING) {
             return;
         }
-        boolean allEnemiesDefeated = enemyPositions.isEmpty() && bossHealth <= 0;
+        boolean allEnemiesDefeated = enemies.stream().noneMatch(NormalEnemy::isActive)
+            && (boss == null || !boss.isActive());
         if (allEnemiesDefeated && playerPos != null && playerPos.equals(exitPos)) {
             int secondsLeft = (int) Math.floor(timer);
             int bonus = (lives * 100) + (secondsLeft * 10);
