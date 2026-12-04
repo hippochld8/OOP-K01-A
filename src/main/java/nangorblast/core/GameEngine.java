@@ -110,7 +110,7 @@ public class GameEngine implements Game {
     }
 
     /**
-     * F00.2 & F00.3: Memuat peta, memvalidasi aturan 14x10, dan memulai permainan.
+     * Memuat peta, memvalidasi aturan 14x10, dan memulai permainan.
      */
     public void startGame() {
         stateLock.lock();
@@ -131,7 +131,7 @@ public class GameEngine implements Game {
     }
 
     /**
-     * F00.4: Mengembalikan seluruh posisi entitas, peta, nyawa, bomb, skor, dan timer ke awal.
+     * Mengembalikan seluruh posisi entitas, peta, nyawa, bomb, skor, dan timer ke awal.
      */
     @Override
     public void restart() {
@@ -196,14 +196,10 @@ public class GameEngine implements Game {
         this.bossVulnerable = false;
         this.score = 0;
         this.timer = INITIAL_TIMER_SECONDS;
-
-        // TODO INTEGRASI:
-        // - Inisialisasi RandomPowerUpSpawner(validatedMap.destructiblePositions()) dari Faisal
-        // - Inisialisasi Player, NormalEnemy (5), Draco, BombManager, dan Score baru
     }
 
     /**
-     * F09.3: Satu siklus Game Process yang dipanggil oleh thread game-loop.
+     * Satu siklus Game Process yang dipanggil oleh thread game-loop.
      */
     public void update(double deltaTime) {
         stateLock.lock();
