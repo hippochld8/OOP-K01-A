@@ -60,7 +60,7 @@ public class GameEngine implements Game {
     private final WorldView worldView;
     private GreenGardenMap greenGardenMap;
     private ValidatedMapData validatedMap;
-    
+
     private Player player;
     private RandomPowerUpSpawner powerUpSpawner;
 
@@ -305,7 +305,7 @@ public class GameEngine implements Game {
         for (NormalEnemy enemy : normalEnemies) {
             if (enemy.isActive() && enemy.getPosition().equals(pos)) {
                 DamageSource contact = new DamageSource(
-                    DamageType.BOSS_ATTACK, null, DamageSource.nextActivationId()
+                    DamageType.CONTACT, null, DamageSource.nextActivationId()
                 );
                 player.takeDamage(contact);
                 return;
@@ -319,7 +319,7 @@ public class GameEngine implements Game {
                 bossSource = draco.currentAttackSource();
             } else {
                 bossSource = new DamageSource(
-                    DamageType.BOSS_ATTACK, null, DamageSource.nextActivationId()
+                    DamageType.CONTACT, null, DamageSource.nextActivationId()
                 );
             }
             player.takeDamage(bossSource);
@@ -539,7 +539,7 @@ public class GameEngine implements Game {
         return currentMap;
     }
 
-    // Dibiarkan kosong agar Main.java lama tidak menghitung skor dobel
+    // Dibiarkan kosong agar kompatibel jika ada pemanggil lama; Score mendengarkan EventBus langsung
     public void addScore(int delta) {
     }
 
@@ -553,7 +553,7 @@ public class GameEngine implements Game {
                 renderGrid[exitPos.y()][exitPos.x()] = 'X';
             }
 
-            // 2. power up di lantai
+            // 2. Power-Up di lantai
             if (powerUpSpawner != null) {
                 Map<Position, PowerUp> items = powerUpSpawner.getPowerUpsOnGround();
                 for (Map.Entry<Position, PowerUp> entry : items.entrySet()) {
@@ -605,7 +605,7 @@ public class GameEngine implements Game {
             }
 
             // 7. Player
-            int lives = 0;
+            int lives = Player.START_LIVES;
             boolean remoteReady = false;
             if (player != null) {
                 lives = player.getLives();
