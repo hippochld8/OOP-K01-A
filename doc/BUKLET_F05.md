@@ -11,13 +11,14 @@
 | Damage | `takeDamage(DamageSource)`: Pumped Bomb = 2 damage, bomb lain = 1. Setiap `activationId` hanya dihitung sekali, jadi satu Explosion (0,5 dtk) tidak melukai berulang. Id serangan boss diambil dari `DamageSource.nextActivationId()` sehingga tidak kembar dengan id ledakan. | `Enemy`, `Boss` (memakai `Damageable`, `DamageSource` dari `contract`) |
 | Event | `EnemyDefeated(100)` dan `BossDefeated(500)` dipublikasikan tepat sekali lewat `EventBus` milik kelompok. | `Enemy.applyDamage` |
 | Jembatan ke Map | `GameMapWorldView` membungkus `GameMap` (milik Map) menjadi `WorldView` yang dibutuhkan musuh. | `WorldView`, `GameMapWorldView`, `Tiles` |
+| Integrasi ke Game Engine | `GameEngine` (milik Core) membuat 5 `NormalEnemy` (3 Patrol, 2 Chase) dan `Draco` dari spawn point map, memanggil `update(dt, worldView)` tiap siklus, dan mengirim `DamageSource` ke Player saat menyentuh musuh atau terkena serangan boss. Player yang terkena damage respawn dengan kebal sementara. | `GameEngine`, memakai `NormalEnemy`, `Draco`, `WorldView` |
 
 ## 2. Design Pattern
 
 | Pattern | Di mana | Kenapa dipilih |
 |---|---|---|
 | **Strategy** | `MovementStrategy` (`PatrolMovement`, `ChaseMovement`) dan `AttackPattern` (empat kelas serangan Draco) | Perilaku musuh berbeda-beda tanpa `if/else` per jenis di `NormalEnemy` / `Boss`. Boss baru cukup menyediakan kumpulan `AttackPattern`. |
-| **Observer** | `Enemy` sebagai publisher ke `EventBus`; Score dan Game Flow sebagai `GameEventListener` | Musuh tidak mengenal Score atau Game Flow. Menambah subscriber tidak mengubah kode musuh. |
+| **Observer** | `Enemy` sebagai publisher ke `EventBus`; Score dan Game Flow sebagai `GameEventListener` (di `Main`, `EnemyDefeated` dan `BossDefeated` di-subscribe ke `engine.addScore`) | Musuh tidak mengenal Score atau Game Flow. Skor musuh bertambah lewat event ini, bukan ditambah langsung oleh musuh. Menambah subscriber tidak mengubah kode musuh. |
 | **Template Method** | `Enemy.applyDamage()` dengan hook `canTakeDamage`, `afterDamage`, `onDefeated`, `createDefeatEvent` | Alur damage → kalah → publish event ditulis sekali. Normal Enemy selalu menerima damage, Boss hanya saat rentan, dan perpindahan fase hanyalah hook. |
 | **Adapter** | `GameMapWorldView` (`GameMap` → `WorldView`) | Musuh butuh batas map dan posisi player yang tidak ada di `GameMap`; adapter menambahkannya tanpa mengubah kelas Map. |
 
@@ -31,17 +32,18 @@ Catatan jujur: `Boss.State` memakai enum + `switch` (state machine sederhana, bu
 | **O**pen/Closed | Boss baru = subclass `Boss` + `AttackPattern` baru tanpa mengubah `Boss`. Perilaku gerak baru = `MovementStrategy` baru tanpa mengubah `NormalEnemy`. |
 | **L**iskov Substitution | `NormalEnemy` dan `Draco` dapat diperlakukan sebagai `Enemy` / `Damageable`; kontrak "event defeat tepat satu kali" berlaku untuk semuanya. |
 | **I**nterface Segregation | `WorldView` hanya 3 method yang dibutuhkan musuh, bukan seluruh `GameMap`/`Game`. |
-| **D**ependency Inversion | `Enemy` bergantung pada abstraksi `EventBus` dan `WorldView`, bukan `SimpleEventBus` / `GameEngine`. `Draco` menerima `Random` dan daftar pola lewat konstruktor, sehingga tes deterministik. |
+| **D**ependency Inversion | `Enemy` bergantung pada abstraksi `EventBus` dan `WorldView`, bukan `SimpleEventBus` / `GameEngine`. `Draco` menerima `Random` dan daftar pola lewat konstruktor, sehingga tes deterministik. `GameEngine` menyuntikkan `WorldView` ke musuh lewat `update(dt, worldView)`, jadi arah ketergantungan tetap dari Core ke F05, tidak sebaliknya. |
 
 ## 4. Concurrency pada bagian ini
 
 - `update()` musuh hanya dipanggil dari thread **Enemy Loop**.
 - `takeDamage()` dipanggil dari thread **Bomb & Map Loop**. `Entity.position` dan `Entity.active` tidak volatile, jadi `Enemy` menimpa getter/setter dengan salinan `volatile`. Damage memakai `AtomicInteger`, `AtomicBoolean` (`compareAndSet`), dan set `ConcurrentHashMap` untuk `activationId`. Dua Explosion yang mengenai musuh bersamaan tetap menghasilkan **tepat satu** event defeat.
 - Tidak ada lock yang dipegang saat memanggil kode lain (`WorldView`, `EventBus`), sehingga tidak ada risiko deadlock dari bagian ini.
+- Catatan integrasi: pada `GameEngine` saat ini, `update()` musuh dan `takeDamage()` dari ledakan sama-sama dipanggil dari satu game-loop di bawah `stateLock`. Rancangan thread-safe di atas tetap berlaku dan tetap aman bila loop musuh dan loop bom nanti dipisah ke thread berbeda.
 
 ## 5. Pengujian
 
-**Unit test** (JUnit 5), 64 kasus, memakai layout Green Garden asli dan fake `WorldView`/`EventBus` sehingga F05 teruji tanpa menunggu bagian lain.
+**Unit test** (JUnit 5), 64 kasus, memakai layout Green Garden asli dan fake `WorldView`/`EventBus` sehingga F05 teruji tanpa menunggu bagian lain. Seluruh tes dijalankan dengan `.\gradlew test`.
 
 | Kelas tes | Jumlah | Yang diuji |
 |---|---|---|
@@ -50,7 +52,15 @@ Catatan jujur: `Boss.State` memakai enum + `switch` (state machine sederhana, bu
 | `DefeatEventTest` | 3 | Lima Normal Enemy Green Garden → 5 event bernilai total 500; Normal Enemy hanya memicu `EnemyDefeated` (100); Draco memicu `BossDefeated` (500). |
 | `GameMapWorldViewTest` | 4 | Luar map tidak bisa dilalui dan menghalangi serangan; Block menghentikan serangan sampai dihancurkan; tile kosong tidak menghalangi; posisi player dari supplier (boleh kosong). |
 
-**Uji manual terintegrasi** (bergantung bagian lain): tanda `!` muncul 1 dtk sebelum serangan; player kehilangan tepat 1 nyawa per aktivasi serangan boss; boss tidak menerima damage saat tidak rentan; semua musuh kalah lalu menuju Exit → WIN.
+**Uji manual terintegrasi** (dijalankan lewat game, `.\gradlew run --args="--gui"`):
+
+| Skenario | Hasil yang diharapkan |
+|---|---|
+| Menunggu boss menyerang | Tanda `!` muncul 1 dtk sebelum serangan, lalu area bahaya aktif |
+| Player terkena serangan boss atau menabrak musuh | Nyawa berkurang 1, Player respawn di posisi aman dan kebal sementara (1,5 detik) |
+| Bom mengenai boss saat tidak rentan | Health boss tidak berubah |
+| Bom mengenai boss setelah Fire Breath atau Swoop | Health berkurang 1 (Pumped: 2) dan panel boss menampilkan "Rentan" (GUI) atau "RENTAN!" (CLI) |
+| Semua musuh dan boss kalah, Player ke Exit | Status WIN, skor bertambah 100 per musuh dan 500 untuk boss |
 
 ## 6. Asumsi (spesifikasi tidak eksplisit)
 
@@ -62,3 +72,4 @@ Catatan jujur: `Boss.State` memakai enum + `switch` (state machine sederhana, bu
 6. Durasi Bite tidak berubah di fase 2 (hanya jangkauan), sesuai tabel.
 7. Musuh hanya menerima damage bertipe `BOMB`.
 8. Koordinat map 0-based: 0 ≤ x < lebar, 0 ≤ y < tinggi (Map 14×10), dengan y bertambah ke bawah, sesuai `Direction.UP(0, -1)`.
+9. Pada integrasi ke `GameEngine` (dikerjakan anggota Core): dari 5 spawn musuh, nomor genap berperilaku Patrol (3) dan nomor ganjil Chase (2); jalur patrol berupa garis lurus maksimal 2 tile dari spawn point; Player respawn dengan kebal 1,5 detik setelah kehilangan nyawa.
