@@ -53,6 +53,61 @@ public class BombManager {
 
     public boolean hasBombAt(Position pos){ return getBombAt(pos) != null;}
 
+    // B02 - Bomb Kick: menendang bom aktif ke arah tertentu hingga menabrak penghalang/entitas
+    public boolean kickBombAt(Position bombPos, Direction dir, GameMap map, List<Entity> entities) {
+        if (bombPos == null || dir == null || map == null) {
+            return false;
+        }
+        Bomb bomb = getBombAt(bombPos);
+        if (bomb == null) {
+            return false;
+        }
+        Position next = bombPos.move(dir);
+        if (!canBombSlideTo(next, bomb, map, entities)) {
+            return false;
+        }
+        bomb.kick(dir);
+        bomb.setPosition(next);
+        return true;
+    }
+
+    private boolean canBombSlideTo(Position next, Bomb movingBomb, GameMap map, List<Entity> entities) {
+        if (next == null || next.x() < 0 || next.x() >= mapWidth || next.y() < 0 || next.y() >= mapHeight) {
+            return false;
+        }
+        if (map != null && map.getBlockAt(next) != null) {
+            return false;
+        }
+        Bomb other = getBombAt(next);
+        if (other != null && other != movingBomb) {
+            return false;
+        }
+        if (entities != null) {
+            for (Entity e : entities) {
+                if (e != null && e.isActive() && next.equals(e.getPosition())) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void updateSlidingBombs(double deltaTime, GameMap map, List<Entity> entities) {
+        for (Bomb b : activeBombs) {
+            if (!b.isSliding()) {
+                continue;
+            }
+            if (b.advanceSlideTimer(deltaTime)) {
+                Position next = b.getPosition().move(b.getSlideDirection());
+                if (canBombSlideTo(next, b, map, entities)) {
+                    b.setPosition(next);
+                } else {
+                    b.stopSliding();
+                }
+            }
+        }
+    }
+
     public Bomb getBombAt(Position pos){
         if(pos == null){ return null;}
         for (Bomb b : activeBombs){
@@ -95,6 +150,8 @@ public class BombManager {
     }
 
     public void update(double deltaTime, GameMap map, PowerUpSpawner spawner, List<Entity> entities){
+        updateSlidingBombs(deltaTime, map, entities);
+
         for(int i = activeExplosions.size() -1; i>= 0; i--){
             Explosion exp = activeExplosions.get(i);
             exp.update(deltaTime);

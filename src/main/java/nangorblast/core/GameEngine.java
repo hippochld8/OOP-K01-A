@@ -1,5 +1,6 @@
 package nangorblast.core;
 
+import nangorblast.audio.RetroSoundEngine;
 import nangorblast.bomb.Bomb;
 import nangorblast.bomb.BombManager;
 import nangorblast.bomb.Explosion;
@@ -24,6 +25,7 @@ import nangorblast.map.MapLoader;
 import nangorblast.player.Player;
 import nangorblast.powerup.PowerUp;
 import nangorblast.powerup.RandomPowerUpSpawner;
+import nangorblast.score.ComboTracker;
 import nangorblast.score.Score;
 import nangorblast.world.WorldView;
 import org.slf4j.Logger;
@@ -52,6 +54,8 @@ public class GameEngine implements Game {
     private final MapValidator mapValidator;
     private final EventBus eventBus;
     private final Score score;
+    private final ComboTracker comboTracker;
+    private final RetroSoundEngine soundEngine;
     private final BombManager bombManager;
     private final Queue<Command> commandQueue = new ConcurrentLinkedQueue<>();
     private final ReentrantLock stateLock = new ReentrantLock();
@@ -78,10 +82,29 @@ public class GameEngine implements Game {
         this.mapValidator = new MapValidator();
         this.eventBus = eventBus;
         this.score = new Score(eventBus);
+        this.comboTracker = new ComboTracker(eventBus);
+        this.soundEngine = new RetroSoundEngine(eventBus);
         this.bombManager = new BombManager(MAP_WIDTH, MAP_HEIGHT);
         this.currentMap = new InternalGameMap();
         this.worldView = new EngineWorldView();
         this.gameState = GameState.MENU;
+    }
+
+    public RetroSoundEngine getSoundEngine() {
+        return soundEngine;
+    }
+
+    public int getComboStreak() {
+        return comboTracker.getStreak();
+    }
+
+    public boolean isPlayerInvulnerable() {
+        stateLock.lock();
+        try {
+            return player != null && player.getInvulnerable();
+        } finally {
+            stateLock.unlock();
+        }
     }
 
     public void enqueueCommand(Command command) {
@@ -104,18 +127,41 @@ public class GameEngine implements Game {
     }
 
     public void startGame() {
+        startGame(DEFAULT_MAP_PATH);
+    }
+
+    public void startGame(Path mapPath) {
         stateLock.lock();
         try {
-            char[][] rawGrid = mapLoader.loadOrFallback(DEFAULT_MAP_PATH);
+            char[][] rawGrid = mapLoader.loadOrFallback(mapPath != null ? mapPath : DEFAULT_MAP_PATH);
             this.validatedMap = mapValidator.validate(rawGrid);
             initializeEntitiesFromValidatedMap();
             this.gameState = GameState.PLAYING;
             this.statusMessages = List.of("Misi dimulai! Kalahkan semua musuh dan capai Exit (X).");
-            logger.info("Permainan dimulai. State: PLAYING.");
+            logger.info("Permainan dimulai dari {}. State: PLAYING.", mapPath);
         } catch (InvalidMapException e) {
             this.gameState = GameState.MENU;
             this.statusMessages = List.of("Map tidak valid: " + e.getMessage());
             logger.error("Map tidak valid: {}", e.getMessage());
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    /**
+     * B03 - Map Maker: memulai permainan langsung dari grid kustom yang sudah divalidasi.
+     */
+    public void startCustomMap(ValidatedMapData customValidated) {
+        if (customValidated == null) {
+            return;
+        }
+        stateLock.lock();
+        try {
+            this.validatedMap = customValidated;
+            initializeEntitiesFromValidatedMap();
+            this.gameState = GameState.PLAYING;
+            this.statusMessages = List.of("Custom Map dimulai! Kalahkan semua musuh dan capai Exit (X).");
+            logger.info("Permainan dimulai dengan Custom Map. State: PLAYING.");
         } finally {
             stateLock.unlock();
         }
@@ -165,6 +211,7 @@ public class GameEngine implements Game {
         this.exitPos = validatedMap.exitPosition();
         this.bombManager.reset();
         this.score.reset();
+        this.comboTracker.reset();
 
         // 3. Buat 5 Normal Enemy, ada 3 patrol, 2 chaser
         this.normalEnemies.clear();
@@ -224,17 +271,27 @@ public class GameEngine implements Game {
                 return;
             }
 
-            // 3. Update cooldown gerak dan kebal Player
+            // 3. Update cooldown gerak dan kebal Player serta combo timer
             player.tick(deltaTime);
+            comboTracker.tick(deltaTime);
 
             int livesBefore = player.getLives();
+            int explosionsBefore = bombManager.getActiveExplosions().size();
 
             // 4. Update semua musuh dan Boss Draco
             updateEnemies(deltaTime);
 
             // 5. Update bom, ledakan, dan damage ke Player/musuh/boss
             bombManager.update(deltaTime, currentMap, powerUpSpawner, collectDamageableEntities());
+            if (bombManager.getActiveExplosions().size() > explosionsBefore) {
+                soundEngine.play(RetroSoundEngine.Sound.EXPLOSION);
+            }
             syncPlayerActiveBombs();
+
+            int comboBonus = comboTracker.consumeLastAwardedBonus();
+            if (comboBonus > 0) {
+                statusMessages = List.of("COMBO " + comboTracker.getStreak() + "x! Bonus +" + comboBonus + " poin");
+            }
 
             // 6. Cek kontak Player dengan musuh dan serangan Boss Draco
             checkEnemyAndBossDamage();
@@ -336,6 +393,7 @@ public class GameEngine implements Game {
         }
         Position safePos = findSafeRespawnPosition(validatedMap.playerSpawn());
         player.setPosition(safePos);
+        soundEngine.play(RetroSoundEngine.Sound.PLAYER_HURT);
         statusMessages = List.of("Terkena damage! Respawn (kebal 1.5s). Sisa nyawa: " + player.getLives());
         logger.info("Player respawn di {}. Sisa nyawa: {}", safePos, player.getLives());
     }
@@ -397,6 +455,14 @@ public class GameEngine implements Game {
             }
 
             Position next = player.getPosition().move(direction);
+            // B02 - Bomb Kick: jika player berjalan menabrak bom aktif, tendang bom ke arah tersebut
+            if (bombManager.hasBombAt(next)) {
+                if (bombManager.kickBombAt(next, direction, currentMap, collectDamageableEntities())) {
+                    soundEngine.play(RetroSoundEngine.Sound.BOMB_KICK);
+                    statusMessages = List.of("Bomb Kick! Bom meluncur ke arah " + direction.name());
+                }
+                return;
+            }
             if (!currentMap.isWalkable(next)) {
                 return;
             }
@@ -409,6 +475,7 @@ public class GameEngine implements Game {
                 PowerUp picked = powerUpSpawner.pickUpAt(next);
                 if (picked != null) {
                     picked.applyTo(player);
+                    soundEngine.play(RetroSoundEngine.Sound.POWERUP);
                     statusMessages = List.of("Power-Up diambil: " + picked.getClass().getSimpleName());
                     logger.info("Player mengambil Power-Up: {}", picked.getClass().getSimpleName());
                 }
@@ -449,6 +516,7 @@ public class GameEngine implements Game {
 
             if (placed != null) {
                 player.onBombPlaced();
+                soundEngine.play(RetroSoundEngine.Sound.BOMB_PLACE);
                 logger.debug("Bomb dipasang di {} tipe {}", placed.getPosition(), placed.getType());
             }
         } finally {
@@ -500,6 +568,7 @@ public class GameEngine implements Game {
                 this.statusMessages = List.of("Tidak ada Remote Bomb aktif.");
                 return;
             }
+            soundEngine.play(RetroSoundEngine.Sound.EXPLOSION);
             syncPlayerActiveBombs();
             handlePlayerDamageResult(livesBefore);
             checkWinCondition();
@@ -620,7 +689,7 @@ public class GameEngine implements Game {
                 MAP_HEIGHT,
                 renderGrid,
                 lives,
-                score.getTotal(),
+                score.getTotal() + comboTracker.getTotalComboBonus(),
                 (int) Math.ceil(timer),
                 bombManager.getSelectedBombType(),
                 remoteReady,
@@ -677,6 +746,7 @@ public class GameEngine implements Game {
     private void triggerLose(String reason) {
         this.gameState = GameState.LOSE;
         this.statusMessages = List.of(reason);
+        soundEngine.play(RetroSoundEngine.Sound.LOSE);
         logger.info("Permainan berakhir (LOSE): {}", reason);
     }
 
