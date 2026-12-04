@@ -1,5 +1,6 @@
 package nangorblast.view;
 
+import nangorblast.audio.RetroSoundEngine;
 import nangorblast.contract.BombType;
 import nangorblast.contract.Direction;
 import nangorblast.contract.Game;
@@ -8,6 +9,9 @@ import nangorblast.contract.GameState;
 import nangorblast.contract.GameView;
 import nangorblast.contract.Position;
 import nangorblast.core.GameEngine;
+import nangorblast.core.InvalidMapException;
+import nangorblast.core.ValidatedMapData;
+import nangorblast.map.MapMakerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -106,6 +110,7 @@ public class SwingView implements GameView {
         TITLE_INTRO,
         MISSION_LOADING,
         MENU,
+        MAP_MAKER,
         HOW_TO_PLAY,
         CREDITS,
         PLAYING,
@@ -118,9 +123,39 @@ public class SwingView implements GameView {
     private final AtomicBoolean running;
     private final SpriteAtlas atlas;
     private final AnimatedBackdrop backdrop;
+    private final MapMakerService mapMakerService = new MapMakerService();
     private final AtomicReference<GameSnapshot> latestSnapshot = new AtomicReference<>();
     private final AtomicBoolean showingHowToPlay = new AtomicBoolean(false);
     private final AtomicBoolean showingCredits = new AtomicBoolean(false);
+    private final AtomicBoolean showingMapMaker = new AtomicBoolean(false);
+
+    // State B03 Map Maker
+    private char[][] editorGrid;
+    private char editorBrush = 'D';
+    private String editorMessage = "Klik/drag grid untuk menggambar. Klik kanan untuk hapus.";
+    private boolean editorMessageError = false;
+    private boolean editorDragging = false;
+    private boolean editorErasing = false;
+
+    // State BXX Visual Juice (Screen Shake & Explosion Sparks)
+    private double shakeTimer = 0.0;
+    private int lastExplosionTileCount = 0;
+    private final List<Spark> sparks = new ArrayList<>();
+
+    private static final class Spark {
+        float x, y, vx, vy, life, maxLife;
+        Color color;
+
+        Spark(float x, float y, float vx, float vy, float life, Color color) {
+            this.x = x;
+            this.y = y;
+            this.vx = vx;
+            this.vy = vy;
+            this.life = life;
+            this.maxLife = life;
+            this.color = color;
+        }
+    }
 
     // Pixel Fonts
     private final Font fontDisplay;
@@ -232,6 +267,7 @@ public class SwingView implements GameView {
 
         animTick++;
         backdrop.update(dt);
+        updateVisualJuice(dt);
 
         if (pageEnterProgress < 1f) {
             pageEnterProgress = Math.min(1f, pageEnterProgress + (float) (dt / 0.28));
@@ -271,6 +307,36 @@ public class SwingView implements GameView {
         }
     }
 
+    private void updateVisualJuice(double dt) {
+        if (shakeTimer > 0) {
+            shakeTimer = Math.max(0.0, shakeTimer - dt);
+        }
+        for (int i = sparks.size() - 1; i >= 0; i--) {
+            Spark s = sparks.get(i);
+            s.x += s.vx * (float) dt;
+            s.y += s.vy * (float) dt;
+            s.life -= (float) dt;
+            if (s.life <= 0) {
+                sparks.remove(i);
+            }
+        }
+    }
+
+    private void spawnExplosionSparks(int tileX, int tileY) {
+        float cx = PAD + tileX * TILE_SIZE + TILE_SIZE / 2f;
+        float cy = PAD + tileY * TILE_SIZE + TILE_SIZE / 2f;
+        Color[] palette = {new Color(0xFF, 0xF5, 0xB8), new Color(0xFF, 0xD2, 0x4C), new Color(0xF2, 0x7D, 0x24)};
+        for (int i = 0; i < 4; i++) {
+            double angle = (Math.PI * 2 * i / 4.0) + (animTick % 7) * 0.45;
+            float speed = 55f + (i % 3) * 32f;
+            sparks.add(new Spark(cx, cy, (float) Math.cos(angle) * speed, (float) Math.sin(angle) * speed,
+                0.32f, palette[i % palette.length]));
+        }
+        if (sparks.size() > 80) {
+            sparks.subList(0, sparks.size() - 80).clear();
+        }
+    }
+
     private void syncPageWithSnapshot() {
         GameSnapshot snap = latestSnapshot.get();
         if (snap == null) {
@@ -278,6 +344,9 @@ public class SwingView implements GameView {
         }
         VisualPage desired = switch (snap.state()) {
             case MENU -> {
+                if (showingMapMaker.get()) {
+                    yield VisualPage.MAP_MAKER;
+                }
                 if (showingHowToPlay.get()) {
                     yield VisualPage.HOW_TO_PLAY;
                 }
@@ -397,6 +466,13 @@ public class SwingView implements GameView {
             }
             return;
         }
+        if (currentPage == VisualPage.MAP_MAKER) {
+            if (keyCode == KeyEvent.VK_ESCAPE) {
+                showingMapMaker.set(false);
+                transitionTo(VisualPage.MENU, false);
+            }
+            return;
+        }
         GameState state = engine.getState();
         switch (state) {
             case MENU -> handleMenuKey(keyCode);
@@ -427,10 +503,14 @@ public class SwingView implements GameView {
             return;
         }
         switch (keyCode) {
-            case KeyEvent.VK_UP, KeyEvent.VK_W ->
+            case KeyEvent.VK_UP, KeyEvent.VK_W -> {
                 menuSelectedIndex = (menuSelectedIndex + MENU_ITEM_COUNT - 1) % MENU_ITEM_COUNT;
-            case KeyEvent.VK_DOWN, KeyEvent.VK_S ->
+                engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_MOVE);
+            }
+            case KeyEvent.VK_DOWN, KeyEvent.VK_S -> {
                 menuSelectedIndex = (menuSelectedIndex + 1) % MENU_ITEM_COUNT;
+                engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_MOVE);
+            }
             case KeyEvent.VK_ENTER, KeyEvent.VK_SPACE -> activateMenuItem(menuSelectedIndex);
             case KeyEvent.VK_1 -> {
                 menuSelectedIndex = 0;
@@ -441,8 +521,8 @@ public class SwingView implements GameView {
                 activateMenuItem(1);
             }
             case KeyEvent.VK_3 -> {
-                menuSelectedIndex = 4;
-                activateMenuItem(4);
+                menuSelectedIndex = 2;
+                activateMenuItem(2);
             }
             case KeyEvent.VK_ESCAPE -> running.set(false);
             default -> engine.setStatusMessage("Gunakan W/S atau Panah untuk pilih, Enter untuk konfirmasi");
@@ -450,14 +530,27 @@ public class SwingView implements GameView {
     }
 
     private void activateMenuItem(int index) {
+        engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_CONFIRM);
         switch (index) {
             case 0 -> triggerStartWithLoading(engine::startGame);
-            case 1 -> openHowToPlayTab(0);
-            case 2 -> openHowToPlayTab(1);
+            case 1 -> openMapMaker();
+            case 2 -> openHowToPlayTab(0);
             case 3 -> openHowToPlayTab(2);
             case 4 -> running.set(false);
             default -> { /* ignore */ }
         }
+    }
+
+    private void openMapMaker() {
+        if (editorGrid == null) {
+            editorGrid = mapMakerService.loadCustomOrDefaultGrid();
+        }
+        showingHowToPlay.set(false);
+        showingCredits.set(false);
+        showingMapMaker.set(true);
+        editorMessage = "Klik/drag grid untuk edit peta 14x10. Klik kanan hapus ke floor.";
+        editorMessageError = false;
+        transitionTo(VisualPage.MAP_MAKER, true);
     }
 
     private void openHowToPlayTab(int tab) {
@@ -557,14 +650,31 @@ public class SwingView implements GameView {
                 public void mousePressed(MouseEvent e) {
                     mouseX = e.getX();
                     mouseY = e.getY();
+                    if (currentPage == VisualPage.MAP_MAKER && isInsideEditorGrid(mouseX, mouseY)) {
+                        editorDragging = true;
+                        editorErasing = SwingUtilities.isRightMouseButton(e);
+                        paintEditorCellAt(mouseX, mouseY, editorErasing ? '.' : editorBrush);
+                        return;
+                    }
                     pressedIndex = findButtonAt(mouseX, mouseY);
+                }
+
+                @Override
+                public void mouseDragged(MouseEvent e) {
+                    mouseX = e.getX();
+                    mouseY = e.getY();
+                    if (currentPage == VisualPage.MAP_MAKER && editorDragging && isInsideEditorGrid(mouseX, mouseY)) {
+                        paintEditorCellAt(mouseX, mouseY, editorErasing ? '.' : editorBrush);
+                    }
                 }
 
                 @Override
                 public void mouseReleased(MouseEvent e) {
                     mouseX = e.getX();
                     mouseY = e.getY();
+                    editorDragging = false;
                     if (currentPage == VisualPage.TITLE_INTRO) {
+                        engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_CONFIRM);
                         enterMenuFromIntro();
                         requestFocusInWindow();
                         return;
@@ -637,6 +747,7 @@ public class SwingView implements GameView {
                             drawMenuScreen(g2, snapshot, ease);
                         }
                     }
+                    case MAP_MAKER -> drawMapMakerScreen(g2, ease);
                     case HOW_TO_PLAY -> drawHowToPlayScreen(g2, ease);
                     case CREDITS -> drawCreditsScreen(g2, ease);
                     case PLAYING -> {
@@ -869,17 +980,20 @@ public class SwingView implements GameView {
 
             // 2. Top-Right Slanted Glassmorphism Utility Tabs (unik, tanpa duplikat menu kiri!)
             int topBtnH = 34;
-            int topBtnW = 124;
-            int topGap = 12;
-            int topStartX = getWidth() - marginX - (topBtnW * 2 + topGap);
+            int topBtnW = 112;
+            int topGap = 10;
+            int topStartX = getWidth() - marginX - (topBtnW * 3 + topGap * 2);
             int topY = 30 - (int) ((1f - ease) * 12);
 
             addAndDrawSlantedTab(g2, new Rectangle(topStartX, topY, topBtnW, topBtnH),
+                engine.getSoundEngine().isMuted() ? "SFX: OFF" : "SFX: ON",
+                () -> engine.getSoundEngine().toggleMute());
+            addAndDrawSlantedTab(g2, new Rectangle(topStartX + topBtnW + topGap, topY, topBtnW, topBtnH),
                 "TITLE", () -> {
                     titleIntroElapsed = 0.0;
                     transitionTo(VisualPage.TITLE_INTRO, true);
                 });
-            addAndDrawSlantedTab(g2, new Rectangle(topStartX + topBtnW + topGap, topY, topBtnW, topBtnH),
+            addAndDrawSlantedTab(g2, new Rectangle(topStartX + (topBtnW + topGap) * 2, topY, topBtnW, topBtnH),
                 "CREDITS", () -> {
                     showingCredits.set(true);
                     transitionTo(VisualPage.CREDITS, false);
@@ -888,15 +1002,15 @@ public class SwingView implements GameView {
             // 3. Left Floating Vertical Stack of Slanted Glassmorphism Menu Buttons
             String[] menuLabels = {
                 "START - GREEN GARDEN",
+                "MAP MAKER",
                 "HOW TO PLAY",
-                "RULES & BLOCKS",
                 "BOMBS & POWER-UPS",
                 "EXIT"
             };
             String[] menuDescriptions = {
                 "Mulai misi Green Garden 14x10. Kalahkan 5 Normal Enemy & Boss Draco, lalu capai Exit.",
-                "Pelajari kontrol keyboard & mouse untuk bergerak, memasang bom, dan detonasi remote.",
-                "Lihat aturan blok Indestructible (#), Destructible (D), dan batu kuno Reinforced (R).",
+                "B03 Map Maker: rancang, validasi, simpan, dan mainkan peta Green Garden kustom 14x10.",
+                "Pelajari kontrol gerak, Bomb Kick (B02), aturan blok, dan mekanisme Green Garden.",
                 "Kenali Normal, Pumped, dan Remote Bomb serta seluruh 5 jenis Power-Up.",
                 "Keluar dari Nangor Blast dan tutup jendela permainan."
             };
@@ -1206,11 +1320,220 @@ public class SwingView implements GameView {
                 });
         }
 
+        // ==================== B03 MAP MAKER SCREEN ====================
+
+        private boolean isInsideEditorGrid(int mx, int my) {
+            return mx >= PAD && mx < PAD + ARENA_W && my >= PAD && my < PAD + ARENA_H;
+        }
+
+        private void paintEditorCellAt(int mx, int my, char symbol) {
+            if (editorGrid == null) {
+                return;
+            }
+            int col = (mx - PAD) / TILE_SIZE;
+            int row = (my - PAD) / TILE_SIZE;
+            if (col < 0 || col >= GRID_COLS || row < 0 || row >= GRID_ROWS) {
+                return;
+            }
+            // Pastikan tepat 1 P, B, X jika user menggambar simbol unik tersebut
+            if (symbol == 'P' || symbol == 'B' || symbol == 'X') {
+                for (int y = 0; y < GRID_ROWS; y++) {
+                    for (int x = 0; x < GRID_COLS; x++) {
+                        if (editorGrid[y][x] == symbol) {
+                            editorGrid[y][x] = '.';
+                        }
+                    }
+                }
+            }
+            editorGrid[row][col] = symbol;
+        }
+
+        private void drawMapMakerScreen(Graphics2D g2, float ease) {
+            if (editorGrid == null) {
+                editorGrid = mapMakerService.loadCustomOrDefaultGrid();
+            }
+
+            g2.setColor(new Color(0x0B, 0x10, 0x0D, 155));
+            g2.fillRect(0, 0, getWidth(), getHeight());
+
+            // 1. Left: Interactive 14x10 Pixel Grid
+            drawGlassPanel(g2, PAD - 6, PAD - 6, ARENA_W + 12, ARENA_H + 12, GLASS_PANEL_TINT);
+            BufferedImage floorImg = atlas.get("floor");
+
+            int countP = 0, countE = 0, countB = 0, countX = 0;
+            for (int y = 0; y < GRID_ROWS; y++) {
+                for (int x = 0; x < GRID_COLS; x++) {
+                    int px = PAD + x * TILE_SIZE;
+                    int py = PAD + y * TILE_SIZE;
+                    if (floorImg != null) {
+                        g2.drawImage(floorImg, px, py, TILE_SIZE, TILE_SIZE, null);
+                    }
+                    char sym = editorGrid[y][x];
+                    if (sym == 'P') countP++;
+                    else if (sym == 'E') countE++;
+                    else if (sym == 'B') countB++;
+                    else if (sym == 'X') countX++;
+
+                    if (sym != '.') {
+                        BufferedImage sp = (sym == 'P')
+                            ? atlas.playerFrame(Direction.DOWN, false, (animTick / 9) % 2)
+                            : atlas.forTileSymbol(sym, false, animTick);
+                        if (sp != null) {
+                            g2.drawImage(sp, px, py, TILE_SIZE, TILE_SIZE, null);
+                        }
+                    }
+                    // Subtle pixel grid line
+                    g2.setColor(new Color(255, 255, 255, 18));
+                    g2.drawRect(px, py, TILE_SIZE, TILE_SIZE);
+                }
+            }
+
+            // Hover tile reticle
+            if (isInsideEditorGrid(mouseX, mouseY)) {
+                int hc = (mouseX - PAD) / TILE_SIZE;
+                int hr = (mouseY - PAD) / TILE_SIZE;
+                g2.setColor(MENU_GREEN_HI);
+                g2.drawRect(PAD + hc * TILE_SIZE + 1, PAD + hr * TILE_SIZE + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+                g2.drawRect(PAD + hc * TILE_SIZE + 2, PAD + hr * TILE_SIZE + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+            }
+
+            // 2. Bottom Status Bar
+            int statusY = PAD + ARENA_H + 16;
+            drawGlassPanel(g2, PAD, statusY, ARENA_W, STATUS_H, GLASS_PANEL_TINT);
+            g2.setColor(editorMessageError ? SEMANTIC_DANGER : MENU_GREEN);
+            g2.fillRect(PAD + 14, statusY + 19, 6, 6);
+            g2.setFont(fontTiny);
+            g2.setColor(editorMessageError ? SEMANTIC_DANGER_HI : TEXT_PRIMARY);
+            g2.drawString(editorMessage, PAD + 28, statusY + 26);
+
+            // 3. Right Sidebar: Brush Palette + Actions
+            int sideX = PAD + ARENA_W + GAP;
+            int sideY = PAD;
+            int sideH = ARENA_H + 16 + STATUS_H;
+            drawGlassPanel(g2, sideX, sideY, SIDEBAR_W, sideH, GLASS_PANEL_TINT);
+
+            int ix = sideX + 16;
+            int iw = SIDEBAR_W - 32;
+            g2.setFont(fontTitle);
+            g2.setColor(TEXT_PRIMARY);
+            g2.drawString("Map Maker", ix, sideY + 26);
+
+            // Entity count summary
+            boolean countsOk = (countP == 1 && countE == 5 && countB == 1 && countX == 1);
+            g2.setFont(fontTiny);
+            g2.setColor(countsOk ? MENU_GREEN_HI : SEMANTIC_WARN);
+            g2.drawString(String.format("P:%d/1  E:%d/5  B:%d/1  X:%d/1", countP, countE, countB, countX),
+                ix, sideY + 46);
+
+            // 8 Brush Buttons (2 cols x 4 rows)
+            char[] brushChars = {'.', '#', 'D', 'R', 'P', 'E', 'B', 'X'};
+            String[] brushNames = {"Floor", "Wall #", "Destr D", "Reinf R", "Player", "Enemy", "Boss", "Exit"};
+            int bw = (iw - 8) / 2;
+            int bh = 42;
+            int by0 = sideY + 60;
+            for (int i = 0; i < brushChars.length; i++) {
+                final char ch = brushChars[i];
+                int col = i % 2;
+                int row = i / 2;
+                int bx = ix + col * (bw + 8);
+                int by = by0 + row * (bh + 8);
+                Rectangle rect = new Rectangle(bx, by, bw, bh);
+                boolean sel = (editorBrush == ch);
+
+                int btnIdx = activeButtons.size();
+                activeButtons.add(new UiButton(rect, brushNames[i], "", sel, () -> {
+                    editorBrush = ch;
+                    engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_MOVE);
+                }));
+                boolean hov = (btnIdx == hoverIndex);
+
+                Color fill = sel ? new Color(0x6E, 0xC4, 0x62, 85)
+                    : (hov ? GLASS_CARD_HOVER : GLASS_CARD_TINT);
+                Color hi = sel ? MENU_GREEN_HI : (hov ? GLASS_RIM_HI : PIXEL_HILITE);
+                drawPixelBox(g2, bx, by, bw, bh, fill, PIXEL_OUTLINE, hi, PIXEL_SHADOW);
+
+                BufferedImage icon = (ch == '.') ? atlas.get("floor")
+                    : (ch == 'P' ? atlas.playerFrame(Direction.DOWN, false, 0) : atlas.forTileSymbol(ch, false, animTick));
+                if (icon != null) {
+                    g2.drawImage(icon, bx + 6, by + 7, 28, 28, null);
+                }
+                g2.setFont(fontTiny);
+                g2.setColor(sel ? MENU_GREEN_HI : TEXT_PRIMARY);
+                g2.drawString(brushNames[i], bx + 40, by + 25);
+            }
+
+            // Action Buttons
+            int actY = by0 + 4 * (bh + 8) + 12;
+            addAndDrawPixelButton(g2, new Rectangle(ix, actY, iw, 40),
+                "Play Custom Map", "GO", true, () -> {
+                    try {
+                        ValidatedMapData data = mapMakerService.saveCustomMap(editorGrid);
+                        showingMapMaker.set(false);
+                        engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_CONFIRM);
+                        triggerStartWithLoading(() -> engine.startCustomMap(data));
+                    } catch (InvalidMapException ex) {
+                        editorMessage = "Tidak valid: " + ex.getMessage();
+                        editorMessageError = true;
+                        engine.getSoundEngine().play(RetroSoundEngine.Sound.PLAYER_HURT);
+                    }
+                });
+
+            int halfW = (iw - 8) / 2;
+            addAndDrawCompactButton(g2, new Rectangle(ix, actY + 48, halfW, 34), "VALIDATE", false, () -> {
+                try {
+                    mapMakerService.validate(editorGrid);
+                    editorMessage = "Map 14x10 valid! Siap disimpan atau dimainkan.";
+                    editorMessageError = false;
+                    engine.getSoundEngine().play(RetroSoundEngine.Sound.POWERUP);
+                } catch (InvalidMapException ex) {
+                    editorMessage = "Error: " + ex.getMessage();
+                    editorMessageError = true;
+                    engine.getSoundEngine().play(RetroSoundEngine.Sound.PLAYER_HURT);
+                }
+            });
+            addAndDrawCompactButton(g2, new Rectangle(ix + halfW + 8, actY + 48, halfW, 34), "SAVE", false, () -> {
+                try {
+                    mapMakerService.saveCustomMap(editorGrid);
+                    editorMessage = "Tersimpan ke config/custom_map.txt!";
+                    editorMessageError = false;
+                    engine.getSoundEngine().play(RetroSoundEngine.Sound.MENU_CONFIRM);
+                } catch (InvalidMapException ex) {
+                    editorMessage = "Gagal simpan: " + ex.getMessage();
+                    editorMessageError = true;
+                }
+            });
+
+            addAndDrawCompactButton(g2, new Rectangle(ix, actY + 90, halfW, 34), "LOAD", false, () -> {
+                editorGrid = mapMakerService.loadCustomOrDefaultGrid();
+                editorMessage = mapMakerService.hasCustomMap()
+                    ? "Memuat config/custom_map.txt."
+                    : "Belum ada custom map, memuat Green Garden default.";
+                editorMessageError = false;
+            });
+            addAndDrawCompactButton(g2, new Rectangle(ix + halfW + 8, actY + 90, halfW, 34), "RESET", false, () -> {
+                editorGrid = mapMakerService.loadDefaultGrid();
+                editorMessage = "Grid dikembalikan ke layout baku Green Garden.";
+                editorMessageError = false;
+            });
+
+            addAndDrawCompactButton(g2, new Rectangle(ix, actY + 132, iw, 34), "KEMBALI KE MENU (ESC)", false, () -> {
+                showingMapMaker.set(false);
+                transitionTo(VisualPage.MENU, false);
+            });
+        }
+
         // ==================== PLAYING SCREEN ====================
 
         private void drawPlayingScreen(Graphics2D g2, GameSnapshot snapshot, float ease) {
-            int arenaX = PAD;
-            int arenaY = PAD;
+            int shakeX = 0;
+            int shakeY = 0;
+            if (shakeTimer > 0) {
+                int mag = (int) Math.ceil(shakeTimer * 18.0);
+                shakeX = ((animTick % 2 == 0) ? mag : -mag);
+                shakeY = (((animTick / 2) % 2 == 0) ? mag / 2 : -mag / 2);
+            }
+            int arenaX = PAD + shakeX;
+            int arenaY = PAD + shakeY;
 
             // Dim background slightly so the active 14x10 pixel arena pops sharply
             g2.setColor(new Color(0x0B, 0x10, 0x0D, 145));
@@ -1219,6 +1542,13 @@ public class SwingView implements GameView {
             // Glassmorphism frame around the crisp 14x10 pixel arena
             drawGlassPanel(g2, arenaX - 6, arenaY - 6, ARENA_W + 12, ARENA_H + 12, GLASS_PANEL_TINT);
             drawArenaGrid(g2, snapshot, arenaX, arenaY);
+
+            // Render BXX explosion spark particles above arena
+            for (Spark s : sparks) {
+                int alpha = Math.max(0, Math.min(255, (int) ((s.life / s.maxLife) * 255)));
+                g2.setColor(new Color(s.color.getRed(), s.color.getGreen(), s.color.getBlue(), alpha));
+                g2.fillRect((int) s.x - 2, (int) s.y - 2, 4, 4);
+            }
 
             // Glass status bar below arena
             int statusY = arenaY + ARENA_H + 16;
@@ -1252,6 +1582,9 @@ public class SwingView implements GameView {
             boolean isWalking = System.currentTimeMillis() < walkUntilMillis;
             int playerAnimFrame = isWalking ? walkStepToggle : (animTick / 9) % 2;
             int powerUpBobY = ((animTick / 7) % 2 == 0) ? 0 : -3;
+            boolean playerBlinkHide = engine.isPlayerInvulnerable() && ((animTick / 2) % 2 == 1);
+
+            int currentExplosions = 0;
 
             for (int y = 0; y < rows; y++) {
                 for (int x = 0; x < cols; x++) {
@@ -1266,10 +1599,19 @@ public class SwingView implements GameView {
                     }
 
                     char symbol = grid[y][x];
+                    if (symbol == '*') {
+                        currentExplosions++;
+                        if (lastExplosionTileCount == 0) {
+                            spawnExplosionSparks(x, y);
+                        }
+                    }
                     if (symbol != '.') {
                         BufferedImage sprite;
                         int dy = 0;
                         if (symbol == 'P') {
+                            if (playerBlinkHide) {
+                                continue;
+                            }
                             sprite = atlas.playerFrame(playerFacing, isWalking, playerAnimFrame);
                         } else {
                             sprite = atlas.forTileSymbol(symbol, snapshot.bossVulnerable(), animTick);
@@ -1292,6 +1634,11 @@ public class SwingView implements GameView {
                     }
                 }
             }
+
+            if (currentExplosions > lastExplosionTileCount) {
+                shakeTimer = 0.18;
+            }
+            lastExplosionTileCount = currentExplosions;
         }
 
         private void drawFallbackTile(Graphics2D g2, char symbol, int px, int py) {
@@ -1317,17 +1664,22 @@ public class SwingView implements GameView {
             g2.setColor(TEXT_MUTED);
             g2.drawString("Nangor Blast", innerX, curY + 16);
 
-            addAndDrawCompactButton(g2, new Rectangle(innerX + innerW - 72, y + 14, 72, 28),
+            addAndDrawCompactButton(g2, new Rectangle(innerX + innerW - 122, y + 14, 52, 28),
+                engine.getSoundEngine().isMuted() ? "MUTE" : "SFX", false,
+                () -> engine.getSoundEngine().toggleMute());
+            addAndDrawCompactButton(g2, new Rectangle(innerX + innerW - 64, y + 14, 64, 28),
                 "PAUSE", false, () -> engine.enqueueCommand(Game::togglePause));
 
-            // Time & Score glass cards
+            // Time & Score glass cards (+ BXX Combo badge)
             curY += 28;
             int halfW = (innerW - 10) / 2;
             drawStatCard(g2, innerX, curY, halfW, 62, "Waktu",
                 formatTime(snapshot.remainingSeconds()),
                 snapshot.remainingSeconds() <= 30 ? SEMANTIC_DANGER : TEXT_PRIMARY);
-            drawStatCard(g2, innerX + halfW + 10, curY, halfW, 62, "Skor",
-                String.valueOf(snapshot.score()), TEXT_PRIMARY);
+            int combo = engine.getComboStreak();
+            String scoreLabel = combo >= 2 ? ("Skor " + combo + "x") : "Skor";
+            drawStatCard(g2, innerX + halfW + 10, curY, halfW, 62, scoreLabel,
+                String.valueOf(snapshot.score()), combo >= 2 ? MENU_GREEN_HI : TEXT_PRIMARY);
 
             // Lives glass card
             curY += 72;
