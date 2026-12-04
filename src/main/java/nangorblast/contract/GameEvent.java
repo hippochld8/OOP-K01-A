@@ -1,7 +1,7 @@
 package nangorblast.contract;
 
 /**
- * Penanda (marker interface) untuk semua event game.
- * Event hanya melaporkan kejadian; reaksinya ada di GameEventListener.
+ * marker interface untuk semua event game.
+ * 
  */
 public interface GameEvent { }
