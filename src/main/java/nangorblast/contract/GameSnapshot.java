@@ -7,7 +7,7 @@ public record GameSnapshot(
     GameState state,
     int width,
     int height,
-    char[][] grid,             // simbol peta final sesuai legenda F07.2 (#, D, R, P, E, B, X, *, !, +, f, s, r, h)
+    char[][] grid,            
     int lives,
     int score,
     int remainingSeconds,
